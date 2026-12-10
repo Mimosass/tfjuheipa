@@ -103,26 +103,32 @@ actor RSDCoordinator {
         report(PreparationProgress(stage: .checking, message: "读取设备服务"))
         let services = try await tunnel.listServices(refresh: true, timeout: 10)
         log("设备服务 \(services.count) 项")
-        guard let appService = services.first(where: { $0.name == TestFlightLauncher.appServiceName }) else {
-            // 服务不存在通常意味着开发者镜像未挂载：先把镜像文件准备好（真实下载 + 校验），
-            // 签名与上传挂载尚未接入，因此这里如实报错而不是假装成功。
-            log("服务表中没有 \(TestFlightLauncher.appServiceName)，尝试准备开发者镜像")
-            do {
-                let prepared = try await DeveloperImage.readVerifiedAssets(
-                    isCancelled: { self.flag.isCancelled },
-                    report: report
-                )
-                log("开发者镜像已校验：Image.dmg \(prepared.image.count) 字节，trustcache \(prepared.trustcache.count) 字节")
-            } catch {
-                throw RSDError.imageFailed(error.localizedDescription)
+        var servicePort = services.first(where: { $0.name == TestFlightLauncher.appServiceName })?.port
+
+        if servicePort == nil {
+            log("服务表中没有 \(TestFlightLauncher.appServiceName)，准备开发者镜像")
+            try await prepareDeveloperImage(tunnel: tunnel, log: log, report: report)
+            if flag.isCancelled { throw RSDError.cancelled }
+            // 镜像挂载后服务需要一点时间才出现。
+            for attempt in 0 ..< 10 {
+                let refreshed = try await tunnel.listServices(refresh: true, timeout: 10)
+                if let found = refreshed.first(where: { $0.name == TestFlightLauncher.appServiceName }) {
+                    servicePort = found.port
+                    log("开发者服务已就绪（第 \(attempt + 1) 次查询）")
+                    break
+                }
+                if attempt < 9 { try await Task.sleep(nanoseconds: 500_000_000) }
             }
-            throw RSDError.imageFailed("镜像文件已就绪，但个性化签名与上传挂载尚未接入")
+        }
+
+        guard let appServicePort = servicePort else {
+            throw RSDError.imageFailed("镜像已挂载，但 \(TestFlightLauncher.appServiceName) 仍未发布，请稍后重试")
         }
 
         if flag.isCancelled { throw RSDError.cancelled }
 
         report(PreparationProgress(stage: .launching, message: "提交启动请求"))
-        let channel = try await tunnel.makeChannel(port: appService.port)
+        let channel = try await tunnel.makeChannel(port: appServicePort)
         defer { Task { await channel.close() } }
 
         try await TestFlightLauncher.launch(
@@ -136,6 +142,101 @@ actor RSDCoordinator {
         let version = ClientVersion.stored()
         version.save()
         return LaunchReport(clientVersion: version, serverRoot: serverRoot, launchedAt: Date())
+    }
+
+    // MARK: 开发者镜像
+
+    /// 查询标识 → 取镜像文件 → 取随机数 → Apple 签名 → 上传挂载。
+    private func prepareDeveloperImage(
+        tunnel: RSDTunnel,
+        log: @escaping @Sendable (String) -> Void,
+        report: @escaping @Sendable (PreparationProgress) -> Void
+    ) async throws {
+        report(PreparationProgress(stage: .checking, message: "连接镜像服务"))
+        let session: ImageMounter.Session
+        do {
+            session = try await ImageMounter.open(tunnel: tunnel, isCancelled: { self.flag.isCancelled })
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+        defer { Task { await session.stream.close() } }
+
+        let ids: ImageMounter.Identifiers
+        do {
+            ids = try await ImageMounter.queryIdentifiers(session)
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+        guard DeveloperImage.supports(board: ids.board, chip: ids.chip) else {
+            throw RSDError.imageFailed("当前设备不在传统开发者镜像的支持列表中，需要兼容镜像资源")
+        }
+        log("设备标识 board=\(ids.board) chip=\(ids.chip)")
+
+        let image: Data
+        let trustcache: Data
+        do {
+            (image, trustcache) = try await DeveloperImage.readVerifiedAssets(
+                isCancelled: { self.flag.isCancelled },
+                report: report
+            )
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+
+        let nonce: Data
+        do {
+            nonce = try await ImageMounter.queryNonce(session)
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+
+        report(PreparationProgress(stage: .signing, message: "向 Apple 请求镜像签名"))
+        let ticket: Data
+        do {
+            ticket = try await requestTicket(identifiers: ids, nonce: nonce)
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+        log("镜像签名已获取（\(ticket.count) 字节）")
+
+        report(PreparationProgress(stage: .uploading, message: "上传开发者镜像"))
+        do {
+            try await ImageMounter.uploadAndMount(
+                session: session,
+                image: image,
+                ticket: ticket,
+                trustcache: trustcache,
+                isCancelled: { self.flag.isCancelled },
+                report: report
+            )
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+        log("开发者镜像已挂载")
+    }
+
+    private func requestTicket(identifiers: ImageMounter.Identifiers, nonce: Data) async throws -> Data {
+        let body = try DeveloperImageSigner.requestBody(
+            identifiers: .init(
+                board: UInt64(identifiers.board),
+                chip: UInt64(identifiers.chip),
+                ecid: identifiers.ecid,
+                nonce: nonce,
+                extra: []
+            )
+        )
+        var request = URLRequest(url: DeveloperImageSigner.endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
+        request.setValue("InetURL/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let text = String(decoding: data, as: UTF8.self)
+        return try DeveloperImageSigner.parseTicket(statusCode: status, body: text)
     }
 
     // MARK: 配对连接

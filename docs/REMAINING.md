@@ -2,27 +2,33 @@
 
 本文件只记录**尚未完成**的部分，以及为什么不能靠读代码收敛。其余模块的现状见 `README.md`。
 
-## 1. 开发者镜像的签名与挂载
+## 1. 开发者镜像：已实现，但未在设备上验证
 
 已实现（`Sources/RSD/Image/`）：
 
 - 固定清单 `27A5228h` / revision `e2aaeac8`，board:chip 支持表
 - 在线下载、真实字节进度、长度 + SHA-384 双重校验、原子落盘、残留清理
   - 两枚摘要已对真实文件核对：`Image.dmg` 15,733,248 字节 / `Image.dmg.trustcache` 1,895 字节
-- TSS 请求体构造（字段集合、顺序、`Ap,*` 透传）与响应判定/票据提取
-- `mobile_image_mounter` 的 4 字节大端长度 + XML plist 帧编解码
+- TSS 请求体构造与响应判定/票据提取
+- `mobile_image_mounter` 的 4 字节大端长度 + XML 帧编解码
+- 完整链路：`QueryPersonalizationIdentifiers` → 支持表校验 → 取镜像
+  → `QueryNonce` → TSS 签名 → `RSDCheckin`/`StartService`/`ReceiveBytes`/`MountImage`
+- 挂载后重新查询服务表（最多 10 次、间隔 500 ms）直到 `appservice` 出现
 
-未实现（需要设备）：
+**风险点（需要真机确认）**：
 
-| 步骤 | 依赖 | 为什么不能离线收敛 |
-| --- | --- | --- |
-| `QueryPersonalizationIdentifiers` | 通过 RSD 会话开 `com.apple.mobile.mobile_image_mounter.shim.remote` 并收发 plist | 需要「RSD 会话内 plist 帧」的确切封装（源项目用 Scripting 的 `session.openService`，其线格式未在源码中体现） |
-| `QueryNonce` | 同上 | 同上 |
-| 向 `gs.apple.com/TSS` 提交 | 上两步拿到的 BoardId/ChipID/ECID/Nonce | 真实签名结果由 Apple 决定，无法造假 |
-| `RSDCheckin` / `StartService` / `ReceiveBytes` / `MountImage` | 服务端口的原始连接（是否需要 TLS、是否开启 `EnableServiceSSL`） | 取决于设备实际返回，只能连上才知道 |
+1. 镜像服务连接按 `upload.ts` 的做法用**普通 TCP**。若设备在握手里返回
+   `EnableServiceSSL=true`，本实现会明确报「镜像服务要求 TLS 通道」而不是继续。
+2. `QueryPersonalizationIdentifiers` 的响应解析用正则取 `BoardId`/`ChipID`/`UniqueChipID`；
+   如果设备把它们放在非 `<integer>` 类型里，会报「未返回有效标识」。
+3. TSS 请求的 `Ap,*` 字段透传目前为空列表——若设备要求这些字段，签名会被拒；
+   拒绝原因会原样显示在错误里。
 
-**下一步需要的一次观测**：安装 IPA → 中转页点「开始」→ 把自检卡片贴出来。
-如果停在「开发者服务：未发布」，再看日志里镜像那一段的实际错误。
+## 1b. Cryptex 兼容路径
+
+iOS 27+ 且传统镜像不支持某些设备时需要 cryptexd 路径。源实现有 4 个文件
+（`cryptex*.ts`，约 210 行）。本仓库**未移植**，触发条件是「设备不在支持表内」，
+此时会明确报「需要兼容镜像资源」。
 
 ## 2. 真机校准项
 
