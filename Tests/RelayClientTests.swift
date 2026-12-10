@@ -307,7 +307,7 @@ final class RelayClientTests: XCTestCase {
     func testDecodeSyncJobWithAccount() throws {
         let job = try SyncJobDecoder.decode([
             "id": "job-1",
-            "state": "completed",
+            "state": "complete",
             "message": "完成",
             "account": validAccountJSON()
         ], accountId: "acc-1")
@@ -328,7 +328,7 @@ final class RelayClientTests: XCTestCase {
     func testDecodeSyncJobRejectsAccountIdMismatch() {
         do {
             _ = try SyncJobDecoder.decode(
-                ["id": "job-1", "state": "completed", "accountId": "acc-other"],
+                ["id": "job-1", "state": "complete", "accountId": "acc-other"],
                 accountId: "acc-1"
             )
             XCTFail("账号编号不匹配应当失败")
@@ -342,7 +342,7 @@ final class RelayClientTests: XCTestCase {
     }
 
     func testDecodeSyncJobRejectsUnknownState() {
-        for state in ["unknown", "", "DONE"] {
+        for state in ["unknown", "", "DONE", "completed"] {
             XCTAssertThrowsError(
                 try SyncJobDecoder.decode(["id": "j", "state": state], accountId: "acc-1"),
                 "state=\(state) 应当被拒绝"
@@ -351,8 +351,8 @@ final class RelayClientTests: XCTestCase {
     }
 
     func testDecodeSyncJobRejectsMissingId() {
-        XCTAssertThrowsError(try SyncJobDecoder.decode(["state": "completed"], accountId: "acc-1"))
-        XCTAssertThrowsError(try SyncJobDecoder.decode(["id": "", "state": "completed"], accountId: "acc-1"))
+        XCTAssertThrowsError(try SyncJobDecoder.decode(["state": "complete"], accountId: "acc-1"))
+        XCTAssertThrowsError(try SyncJobDecoder.decode(["id": "", "state": "complete"], accountId: "acc-1"))
     }
 
     func testDecodeSyncJobRejectsNonDictionary() {
@@ -364,7 +364,7 @@ final class RelayClientTests: XCTestCase {
         do {
             _ = try SyncJobDecoder.decode([
                 "id": "job-1",
-                "state": "completed",
+                "state": "complete",
                 "account": ["id": "acc-1"] // 缺必填字段
             ], accountId: "acc-1")
             XCTFail("账号字段不完整应当失败")
