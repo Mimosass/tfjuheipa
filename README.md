@@ -29,7 +29,7 @@
 | 账号响应校验（DSID 精度、计数一致性） | ✅ 已实现 |
 | WASM 登录资源（`sap.wasm` 等）打包进 App | ✅ 已打包 |
 | 登录链原生部分（plist 构造 / `/native` 请求 / 响应判定 / 限流与补码） | ✅ 已实现 |
-| WASM 登录运行时（WKWebView + 自定义 scheme + saveState/sapNetwork 消息通道） | ✅ 已实现（未真机验证） |
+| WASM 登录运行时（WKWebView + 本地回环 HTTP + saveState/sapNetwork 消息通道） | ✅ 已实现（未真机验证） |
 | 登录主流程（AMD → SAP 签名 → /native → SP 设备验证 → CK/kbSync） | ✅ 已实现（未真机验证） |
 | RSD 协议原语（Bytes / TLV8 / OPACK / XPC / SRP-6a / CryptoKit） | ✅ 已实现（含对拍验证） |
 | RPPairing：帧信封、pair-verify M1–M4、加密 RPC、createTcpListener | ✅ 已实现 |
@@ -40,7 +40,6 @@
 | 开发者镜像：清单/下载/SHA-384 校验/原子缓存 | ✅ 已实现（摘要已与真实文件核对） |
 | 开发者镜像：TSS 请求构造/响应判定/镜像服务帧 | ✅ 已实现 |
 | 全链路自检（配对/回环/pair-verify/隧道端口/TLS/服务表/appservice/镜像缓存） | ✅ 已实现 |
-| 开发者镜像：TSS 请求构造/响应判定/镜像服务帧 | ✅ 已实现 |
 | 开发者镜像：设备标识查询/签名提交/上传挂载 | ✅ 已实现（未真机验证） |
 | 开发者镜像：Cryptex 兼容路径（清单/签名/安装编排） | ✅ 已实现（未真机验证） |
 
@@ -48,10 +47,18 @@
 
 ### 验证状态（必须分清）
 
-- **有机器验证**：TLV8 / OPACK / XPC / SRP 的编码与算法，均有与参考实现逐字节对拍的记录（XPC 用 Node 跑源实现取黄金字节，SRP 用 Python 参考实现对比 B/K/M1/M2 五组向量）。
-- **外部核对**：开发者镜像清单的 SHA-384 与长度已对真实文件验证（`Image.dmg` 15,733,248 字节 / `Image.dmg.trustcache` 1,895 字节，两枚摘要逐位一致）。
-- **仅编译验证**：TLS 1.3 PSK 握手、RSD 服务发现、`launchapplication` 调用链。它们依赖真机上的设备行为，**尚未在设备上跑通**。
-- **已知待校准点**：隧道外部 PSK 的 identity 取值（见 `RSDPSKIdentity`）、开发者镜像未实现（设备没有镜像时 appservice 不会出现）。
+- **单元测试**：296 个用例，CI 每次运行（`./scripts/test.sh`）。覆盖协议栈每一层
+  （TLV8 / OPACK / SRP / XPC / HTTP2 / TLS PSK / RPPairing / PairSetup）、密码学原语、
+  配对导入导出、镜像校验、入口校验、中转 API、设备错误解包、登录状态机。
+- **本机自检**：`./scripts/verify-loopback.sh` 直接编译真实源文件，在 macOS 真实
+  Network 栈上跑 17 项（资源 MIME、缓存头、404、非 GET 拒绝、目录穿越、3 MB 不截断）。
+- **外部核对**：开发者镜像清单的 SHA-384 与长度已对真实文件验证（`Image.dmg`
+  15,733,248 字节 / `Image.dmg.trustcache` 1,895 字节，两枚摘要逐位一致）。
+- **仅编译验证**：TLS 1.3 PSK 握手、RSD 服务发现、`launchapplication` 调用链。
+  它们依赖真机上的设备行为，**尚未在设备上跑通**。
+- **已有源实现依据**：隧道 PSK identity（源项目不传 identity）、镜像服务 TLS
+  （源项目同样不提供 TLS）、登录运行时加载方式（源项目用 `http://127.0.0.1`）。
+  详见 [issue #1](https://github.com/Mimosass/tfjuheipa/issues/1)。
 
 ## 构建
 

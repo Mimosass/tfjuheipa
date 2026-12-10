@@ -17,8 +17,10 @@
 
 **风险点（需要真机确认）**：
 
-1. 镜像服务连接按 `upload.ts` 的做法用**普通 TCP**。若设备在握手里返回
-   `EnableServiceSSL=true`，本实现会明确报「镜像服务要求 TLS 通道」而不是继续。
+1. 镜像服务连接用**普通 TCP**。查证 `src/rsd/developerImage/upload.ts`：
+   **源项目同样不提供 TLS**，它把 `EnableServiceSSL` 视为「握手不匹配」直接抛错。
+   所以设备要求 TLS 时这条通道走不通，是已知且符合源实现的行为，不是移植缺陷。
+   本实现同样明确报错而不是继续。握手序列已逐项核对与源实现一致。
 2. `QueryPersonalizationIdentifiers` 的响应解析用正则取 `BoardId`/`ChipID`/`UniqueChipID`；
    如果设备把它们放在非 `<integer>` 类型里，会报「未返回有效标识」。
 3. TSS 请求的 `Ap,*` 字段透传目前为空列表——若设备要求这些字段，签名会被拒；
@@ -55,15 +57,26 @@
 
 | 项 | 位置 | 判定方式 |
 | --- | --- | --- |
-| 隧道外部 PSK 的 identity | `RSDPSKIdentity.value`（当前空标签） | `unknown_psk_identity(115)` → identity 不对；`decrypt_error(51)` → PSK/binder；`handshake_failure(40)` → 套件/扩展 |
+| 隧道外部 PSK 的 identity | `RSDPSKIdentity.value`（当前空标签） | `unknown_psk_identity(115)` → identity 不对；`decrypt_error(51)` → PSK/binder；`handshake_failure(40)` → 套件/扩展。**依据**：源项目 `device.ts` 只传 `host/port/preSharedKey`，不传 identity，该标签由 Scripting 原生层决定。自检在 `tls` 层失败时会带上当前 identity 取值。 |
 | 服务发现请求 | `RSDTunnelClient.discoveryRequest`（`GET /` + HPACK 静态索引） | 设备返回 GOAWAY/RST 或超时 |
 | TLS 套件协商 | `TLSPSK` 默认只走 `0x1301` | 服务端 alert 40 |
 
 ## 3. 账号导入的端到端
 
-登录链结构完整（AMD → SAP 签名 → `/native` → SP 设备验证 → CK/kbSync），
-但 `sap.wasm` 在 `WKWebView` 里能否初始化、`bridge.mjs` 的模块导入与 Worker
-能否在自定义 scheme 下工作，**只在真机上才能确认**。
+登录链结构完整（AMD → SAP 签名 → `/native` → SP 设备验证 → CK/kbSync）。
+
+**加载方式已与源实现对齐**：`src/accounts/login/runtime.ts` 用的是
+`http://127.0.0.1:<port>/`。`import('/bridge.mjs')` 的动态模块加载、Web Worker
+与 WebAssembly 都要求安全上下文，而自定义 scheme 是否被 WKWebView 认可在 iOS 27 上
+没有文档保证。本实现因此改用 `LoginLoopbackServer`（只监听 127.0.0.1 随机端口）。
+
+已验证（`./scripts/verify-loopback.sh`，macOS 真实 Network 栈，17 项全过）：
+资源 MIME、缓存头、404、非 GET 拒绝、目录穿越、3 MB 响应不截断。
+
+**仍需真机确认**：
+
+1. `WKWebView` 是否把 `127.0.0.1` 当作安全上下文（从而允许 WASM 与 Worker）
+2. iOS 上 Network 栈的实际收发行为（单元测试里套接字用例在模拟器上不稳定，已移出）
 
 若失败，先看自检/日志里登录运行时的错误：`LoginRuntimeError` 会区分
-「资源缺失」「加载失败」「脚本失败」三类。
+「资源缺失」「加载失败」「脚本失败」「本地服务启动失败」四类。
