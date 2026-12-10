@@ -39,7 +39,7 @@ final class PairingContentTests: XCTestCase {
     }
 
     func testRejectsBinaryPlist() {
-        XCTAssertThrowsError(try PairingContent.parse("bplist00\xd3\x0c\x02\x00"))
+        XCTAssertThrowsError(try PairingContent.parse("bplist00" + String(decoding: Data([0xd3, 0x0c, 0x02, 0x00]), as: UTF8.self)))
     }
 
     func testRejectsDuplicateField() {
