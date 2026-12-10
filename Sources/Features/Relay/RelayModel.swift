@@ -109,6 +109,8 @@ final class RelayModel {
     private(set) var logs: [RelayLogEntry] = []
     private(set) var clientVersion: ClientVersion = .stored()
     private(set) var lastLaunch: Date?
+    private(set) var diagnostics: [DiagnosticStep] = []
+    private(set) var isDiagnosing = false
 
     /// 正在进行的任务，用于取消。
     private var task: Task<Void, Never>?
@@ -301,6 +303,32 @@ final class RelayModel {
                     self.phase = .failed(error.localizedDescription)
                     self.append(.error, error.localizedDescription)
                     Feedback.failure()
+                }
+            }
+        }
+    }
+
+    /// 全链路自检：只报告各层观察到的事实，失败不伪造后续结果。
+    func runDiagnostics() {
+        guard !isDiagnosing else { return }
+        isDiagnosing = true
+        diagnostics = []
+        append(.info, "开始全链路自检")
+        Task { [weak self] in
+            guard let self else { return }
+            let steps = await RSDCoordinator.shared.diagnose(log: { message in
+                Task { @MainActor in self.append(.info, message) }
+            })
+            await MainActor.run {
+                self.diagnostics = steps
+                self.isDiagnosing = false
+                let failed = steps.filter { $0.state == .failed }
+                if let first = failed.first {
+                    self.append(.error, "自检发现问题：\(first.title) — \(first.detail)")
+                    Feedback.warning()
+                } else {
+                    self.append(.result, "自检全部通过")
+                    Feedback.success()
                 }
             }
         }

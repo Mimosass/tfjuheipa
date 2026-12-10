@@ -12,6 +12,7 @@ struct RelayPage: View {
                 hero
                 connectionCard
                 relayCard
+                diagnosticsCard
                 logCard
             }
             .padding(.horizontal, 20)
@@ -148,6 +149,78 @@ struct RelayPage: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+        }
+    }
+
+    // MARK: 全链路自检
+
+    private var diagnosticsCard: some View {
+        Card(level: .content) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionLabel(text: "全链路自检", systemImage: "stethoscope")
+                    Spacer()
+                    Button {
+                        relay.runDiagnostics()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if relay.isDiagnosing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "play.fill").font(.caption2)
+                            }
+                            Text(relay.isDiagnosing ? "检测中" : "开始")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassSurface(.plain, in: Capsule(), interactive: true)
+                    .disabled(relay.isDiagnosing)
+                }
+
+                if relay.diagnostics.isEmpty {
+                    Text("逐层检查：配对记录 → 回环 → pair-verify → 隧道端口 → TLS-PSK → 服务表 → 开发者服务 → 镜像缓存。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(relay.diagnostics) { step in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: step.state.symbol)
+                                    .font(.caption)
+                                    .foregroundStyle(color(for: step.state))
+                                    .frame(width: 14)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(step.title)
+                                        .font(.caption.weight(.medium))
+                                    if !step.detail.isEmpty {
+                                        Text(step.detail)
+                                            .font(TypeScale.log)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .animation(Motion.content, value: relay.diagnostics)
+    }
+
+    private func color(for state: DiagnosticState) -> Color {
+        switch state {
+        case .passed: return Palette.success
+        case .failed: return Palette.danger
+        case .running: return Palette.accent
+        case .pending, .skipped: return .secondary
         }
     }
 

@@ -140,14 +140,14 @@ actor RSDCoordinator {
 
     // MARK: 配对连接
 
-    private struct VerifiedPairing {
+    struct VerifiedPairing {
         var client: RemotePairingClient
         var host: String
         var port: UInt16
     }
 
     /// 依次尝试回环地址上的长期配对端口；全部失败再退到 Bonjour 广播。
-    private func connectPairing(_ record: PairingRecord, log: @Sendable (String) -> Void) async throws -> VerifiedPairing {
+    func connectPairing(_ record: PairingRecord, log: @Sendable (String) -> Void) async throws -> VerifiedPairing {
         var lastError: Error = RSDError.tunnelFailed("配对入口不可达")
 
         for port in RSDConfig.pairingPorts() {
@@ -181,7 +181,7 @@ actor RSDCoordinator {
         throw RSDError.tunnelFailed(lastError.localizedDescription)
     }
 
-    private func attemptPairing(record: PairingRecord, host: String, port: UInt16) async throws -> VerifiedPairing {
+    func attemptPairing(record: PairingRecord, host: String, port: UInt16) async throws -> VerifiedPairing {
         let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: 4000)
         let socket = RPPairingSocket(stream: tcp)
         let client = RemotePairingClient(socket: socket)
