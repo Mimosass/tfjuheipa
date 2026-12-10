@@ -46,3 +46,17 @@ targets:
         ENABLE_PREVIEWS: "YES"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
+  TFRelayTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: TFRelay
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhengkuo.tfrelay.tests
+        PRODUCT_NAME: TFRelayTests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/TFRelay.app/TFRelay"
+        BUNDLE_LOADER: "$(TEST_HOST)"
