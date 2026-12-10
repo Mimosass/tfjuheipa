@@ -182,8 +182,10 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
 /// 把 Http2Client 包装成 RSDXPCChannel。
 final class Http2XPCChannel: RSDXPCChannel, @unchecked Sendable {
-    private let client: Http2Client
-    private let stream: TLSStream
+    /// 底层 HTTP/2 客户端。Cryptex 需要在同一连接上自己开多条流（5,7,9,11,13），
+    /// 因此在这里开放只读访问，而不是绕过这个通道另建连接。
+    let client: Http2Client
+    let stream: TLSStream
 
     init(client: Http2Client, stream: TLSStream) {
         self.client = client

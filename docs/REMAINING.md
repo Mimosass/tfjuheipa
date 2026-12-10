@@ -30,7 +30,7 @@
 身份常量（chip/productClass/type/subType/nonceDomain/version）、TSS 请求体构造、
 票据判定（优先 `Cryptex1,Ticket`，回退 `ApImg4Ticket`）、nonce blob 的段提取。
 
-未实现：四个 cryptexd 例程，都走 HTTP/2 + XPC + 文件传输流：
+未实现：四个 cryptexd 例程，都走 HTTP/2 + XPC + 文件传输流。（阻塞项已解除：`Http2XPCChannel` 现在开放 `client`/`stream` 只读访问，下一轮可直接在同一连接上开流。）
 
 | 例程 | 请求 | 说明 |
 | --- | --- | --- |
