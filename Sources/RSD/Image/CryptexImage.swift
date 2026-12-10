@@ -145,12 +145,22 @@ enum CryptexImage {
         return blob.subdata(in: start ..< start + Int(length))
     }
 
+    /// 按 utf16 偏移取子串；越界返回 nil 而不是崩溃。
+    private static func safeSubstring(_ text: String, _ range: NSRange) -> String? {
+        let total = text.utf16.count
+        guard range.location != NSNotFound,
+              range.location >= 0, range.length >= 0,
+              range.location + range.length <= total else { return nil }
+        let start = text.utf16.index(text.utf16.startIndex, offsetBy: range.location)
+        let end = text.utf16.index(start, offsetBy: range.length)
+        return String(text.utf16[start ..< end])
+    }
+
     private static func firstMatch(_ text: String, pattern: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              match.numberOfRanges > 1,
-              let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
+              let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)),
+              match.numberOfRanges > 1 else { return nil }
+        return safeSubstring(text, match.range(at: 1))
     }
 }
 
