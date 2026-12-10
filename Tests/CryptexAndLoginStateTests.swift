@@ -141,6 +141,19 @@ final class CryptexAndLoginStateTests: XCTestCase {
         }
     }
 
+    // MARK: - PSK identity 诊断
+
+    /// 当前实现用空标签；诊断文案必须如实反映这一点，
+    /// 否则真机回传时无法判断 identity 是否为排查方向。
+    func testPSKIdentityIsEmptyAndDescribedAsSuch() {
+        XCTAssertTrue(RSDPSKIdentity.value.isEmpty, "当前实现使用空 identity 标签")
+        XCTAssertEqual(RSDPSKIdentity.description, "空标签（0 字节）")
+        XCTAssertTrue(
+            RSDPSKIdentity.description.contains("0"),
+            "描述应指出字节数，便于回传时判断"
+        )
+    }
+
     // MARK: - 登录提交状态
 
     func testIdleAndSubmittingHaveNoMessage() {
