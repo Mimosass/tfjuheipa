@@ -29,7 +29,8 @@
 | 账号响应校验（DSID 精度、计数一致性） | ✅ 已实现 |
 | WASM 登录资源（`sap.wasm` 等）打包进 App | ✅ 已打包 |
 | 登录链原生部分（plist 构造 / `/native` 请求 / 响应判定 / 限流与补码） | ✅ 已实现 |
-| WASM 登录运行时（WKWebView + 自定义 scheme 服务 + AMD/SAP） | 🚧 待接入 |
+| WASM 登录运行时（WKWebView + 自定义 scheme + saveState/sapNetwork 消息通道） | ✅ 已实现（未真机验证） |
+| 登录主流程（AMD → SAP 签名 → /native → SP 设备验证 → CK/kbSync） | ✅ 已实现（未真机验证） |
 | RSD 协议原语（Bytes / TLV8 / OPACK / XPC / SRP-6a / CryptoKit） | ✅ 已实现（含对拍验证） |
 | RPPairing：帧信封、pair-verify M1–M4、加密 RPC、createTcpListener | ✅ 已实现 |
 | 无码配对服务端：Bonjour 广播 + pair-setup M1–M6 | ✅ 已实现 |

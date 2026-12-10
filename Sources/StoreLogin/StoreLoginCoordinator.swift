@@ -18,9 +18,9 @@ actor StoreLoginCoordinator {
         progress: @escaping @Sendable (String) -> Void
     ) async throws -> LoginMaterials {
         guard StoreLoginRuntime.isAvailable else {
-            throw StoreLoginError.transport("登录运行时尚未接入：当前构建缺少 WASM 登录桥")
+            throw StoreLoginError.transport("登录运行时不可用：App 包内缺少 StoreLogin 资源")
         }
-        return try await StoreLoginRuntime.shared.performLogin(credentials: credentials, progress: progress)
+        return try await StoreLoginEngine.performLogin(credentials: credentials, progress: progress)
     }
 }
 
