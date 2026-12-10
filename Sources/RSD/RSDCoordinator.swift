@@ -70,15 +70,117 @@ actor RSDCoordinator {
     // MARK: 启动
 
     /// 以自定义 ServerRoot 重启 TestFlight。
-    /// 需要：有效配对 → pair-verify → TLS-PSK 隧道 → CoreDevice appservice。
+    /// 链路：有效配对 → pair-verify → createTcpListener → TLS-PSK 隧道
+    ///      → 服务发现 → CoreDevice appservice → launchapplication。
     func launch(
         serverRoot: String,
         log: @escaping @Sendable (String) -> Void,
         report: @escaping @Sendable (PreparationProgress) -> Void
     ) async throws -> LaunchReport {
         flag.reset()
-        guard PairingRecord.load() != nil else { throw RSDError.noPairing }
-        throw RSDError.notWired("RSD 隧道与 CoreDevice 启动链")
+        guard let record = PairingRecord.load() else { throw RSDError.noPairing }
+
+        report(PreparationProgress(stage: .checking, message: "验证配对记录"))
+        let pairing = try await connectPairing(record, log: log)
+        log("配对验证通过（\(pairing.host)）")
+
+        // 隧道端口是一次性的：拿到后立即用掉，不做任何试探。
+        let tunnelPort = try await pairing.client.createTcpListener()
+        let psk = try pairing.client.preSharedKey
+        log("设备分配隧道端口 \(tunnelPort)")
+        await pairing.client.close()
+
+        if flag.isCancelled { throw RSDError.cancelled }
+
+        let tunnel = RSDTunnelClient(
+            host: pairing.host,
+            tunnelPort: tunnelPort,
+            preSharedKey: psk,
+            pskIdentity: RSDPSKIdentity.value
+        )
+        defer { Task { await tunnel.close() } }
+
+        report(PreparationProgress(stage: .checking, message: "读取设备服务"))
+        let services = try await tunnel.listServices(refresh: true, timeout: 10)
+        log("设备服务 \(services.count) 项")
+        guard let appService = services.first(where: { $0.name == TestFlightLauncher.appServiceName }) else {
+            throw RSDError.imageFailed("设备尚未发布 \(TestFlightLauncher.appServiceName)，需要先安装开发者镜像")
+        }
+
+        if flag.isCancelled { throw RSDError.cancelled }
+
+        report(PreparationProgress(stage: .launching, message: "提交启动请求"))
+        let channel = try await tunnel.makeChannel(port: appService.port)
+        defer { Task { await channel.close() } }
+
+        try await TestFlightLauncher.launch(
+            channel: channel,
+            serverRoot: serverRoot,
+            log: { message in log(message) },
+            cancelled: { self.flag.isCancelled }
+        )
+
+        report(PreparationProgress(stage: .done, message: "已发送启动请求"))
+        let version = ClientVersion.stored()
+        version.save()
+        return LaunchReport(clientVersion: version, serverRoot: serverRoot, launchedAt: Date())
+    }
+
+    // MARK: 配对连接
+
+    private struct VerifiedPairing {
+        var client: RemotePairingClient
+        var host: String
+        var port: UInt16
+    }
+
+    /// 依次尝试回环地址上的长期配对端口；全部失败再退到 Bonjour 广播。
+    private func connectPairing(_ record: PairingRecord, log: @Sendable (String) -> Void) async throws -> VerifiedPairing {
+        var lastError: Error = RSDError.tunnelFailed("配对入口不可达")
+
+        for port in RSDConfig.pairingPorts() {
+            if flag.isCancelled { throw RSDError.cancelled }
+            do {
+                let verified = try await attemptPairing(record: record, host: RSDConfig.reflectionHost, port: port)
+                RSDConfig.storePairingPort(port)
+                return verified
+            } catch {
+                lastError = error
+            }
+        }
+
+        // 回退到按 IRK 校验过的 Bonjour 广播地址。
+        let browser = PairingServiceBrowser()
+        if let advertisement = await browser.discover(altIRK: record.altIrk, timeout: 3) {
+            var hosts = [RSDConfig.reflectionHost]
+            for address in advertisement.addresses where !hosts.contains(address) {
+                hosts.append(address)
+                if hosts.count >= 9 { break }
+            }
+            for host in hosts {
+                if flag.isCancelled { throw RSDError.cancelled }
+                do {
+                    return try await attemptPairing(record: record, host: host, port: advertisement.port)
+                } catch {
+                    lastError = error
+                }
+            }
+        }
+        throw RSDError.tunnelFailed(lastError.localizedDescription)
+    }
+
+    private func attemptPairing(record: PairingRecord, host: String, port: UInt16) async throws -> VerifiedPairing {
+        let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: 4000)
+        let socket = RPPairingSocket(stream: tcp)
+        let client = RemotePairingClient(socket: socket)
+        do {
+            _ = try await client.attemptPairVerify()
+            try await client.validatePairing(record)
+            return VerifiedPairing(client: client, host: host, port: port)
+        } catch {
+            await client.close()
+            throw error
+        }
     }
 
     // MARK: 版本
@@ -86,6 +188,18 @@ actor RSDCoordinator {
     func queryClientVersion() async throws -> ClientVersion {
         throw RSDError.notWired("TestFlight 版本查询")
     }
+}
+
+// MARK: - 常量
+
+/// 隧道 TLS 的外部 PSK identity。
+///
+/// 这是双方约定的标签（不是密钥本身），必须与设备侧实现一致。
+/// 当前取空标签：CoreDevice 的隧道实现只用 pair-verify 共享密钥做外部 PSK，
+/// identity 不参与认证。真机握手若返回 `unknown_psk_identity(115)`，说明取值不对，
+/// 这里是最先要调整的位置。
+enum RSDPSKIdentity {
+    static let value = Data()
 }
 
 // MARK: - 错误

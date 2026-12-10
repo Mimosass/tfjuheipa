@@ -642,29 +642,22 @@ private final class TLSAsyncLock: @unchecked Sendable {
     func acquire() async {
         // NSLock 在 async 上下文里直接调用会触发
         // "unavailable from asynchronous contexts"（Swift 6 模式下是硬错误），
-        // 所以把加锁动作收进同步方法里。
-        if enterIfFree() { return }
+        // 所以把加锁动作全部收进同步闭包里。
+        //
+        // 注意这里是「一次持锁内完成 检查 + 入队」：如果先单独判断 bool、再 await 入队，
+        // 中间这个窗口里 release() 可能看到空队列而把 busy 置回 false，造成丢唤醒死锁。
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            enqueue(continuation)
-        }
-    }
-
-    private func enterIfFree() -> Bool {
-        lock.lock()
-        if !busy {
-            busy = true
+            // withCheckedContinuation 的 body 是同步执行的，可以在锁内直接 append。
+            lock.lock()
+            if !busy {
+                busy = true
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            waiters.append(continuation)
             lock.unlock()
-            return true
         }
-        lock.unlock()
-        return false
-    }
-
-    private func enqueue(_ continuation: CheckedContinuation<Void, Never>) {
-        // withCheckedContinuation 的 body 是同步执行的，可以在这里持锁 append。
-        lock.lock()
-        waiters.append(continuation)
-        lock.unlock()
     }
 
     func release() {

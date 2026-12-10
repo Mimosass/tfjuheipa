@@ -263,6 +263,14 @@ final class Http2Client {
         try await create(stream, shouldStop: cancelled)
     }
 
+    /// 带 `stream:` 标签的同义重载，供 `create(stream:cancelled:)` 形式的调用点使用。
+    static func create(
+        stream: ByteStream,
+        cancelled: @escaping @Sendable () -> Bool = { false }
+    ) async throws -> Http2Client {
+        try await create(stream, shouldStop: cancelled)
+    }
+
     // MARK: 发送
 
     /// 源文件 `sendSettings`：SETTINGS 帧（流 0）。每项 6 字节（u16 id + u32 值）。
