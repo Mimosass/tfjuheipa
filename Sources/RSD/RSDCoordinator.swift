@@ -111,12 +111,16 @@ actor RSDCoordinator {
             if flag.isCancelled { throw RSDError.cancelled }
             // 镜像挂载后服务需要一点时间才出现。
             for attempt in 0 ..< 10 {
+                // 每次查询前先看取消标志：这轮最长可达 10 次 ×（10 秒查询 + 0.5 秒等待），
+                // 不检查的话用户点取消后要等近两分钟才退出。
+                if flag.isCancelled { throw RSDError.cancelled }
                 let refreshed = try await tunnel.listServices(refresh: true, timeout: 10)
                 if let found = refreshed.first(where: { $0.name == TestFlightLauncher.appServiceName }) {
                     servicePort = found.port
                     log("开发者服务已就绪（第 \(attempt + 1) 次查询）")
                     break
                 }
+                if flag.isCancelled { throw RSDError.cancelled }
                 if attempt < 9 { try await Task.sleep(nanoseconds: 500_000_000) }
             }
         }
