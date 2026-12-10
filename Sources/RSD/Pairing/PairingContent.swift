@@ -48,6 +48,8 @@ enum PairingContent {
 
     /// 从 NSRange 取出子串（避免 Range(_:in:) 对 NSRange 的歧义）。
     private static func substring(_ text: String, _ range: NSRange) -> String {
+        guard range.location >= 0,
+              range.location + range.length <= text.utf16.count else { return "" }
         let start = text.index(text.startIndex, offsetBy: range.location)
         let end = text.index(start, offsetBy: range.length)
         return String(text[start ... end])
@@ -71,17 +73,24 @@ enum PairingContent {
         let entryRegex = try? NSRegularExpression(pattern: entry, options: [.dotMatchesLineSeparators])
         var offset = 0
         while body.dropFirst(offset).trimmingCharacters(in: .whitespacesAndNewlines).count > 0 {
-            guard let entryRegex,
-                  let match = entryRegex.firstMatch(
-                      in: body,
-                      range: NSRange(body.index(body.startIndex, offsetBy: offset) ..< body.endIndex, in: body)
-                  ) else { throw ParseError.fieldStructureInvalid }
-            offset = match.range(at: 0).location + match.range(at: 0).length
-            let key = try decodeXMLString(Self.substring(body, match.range(at: 1)))
+            // 从 offset 起搜索。NSRange 的 location 是相对传入 range 的，
+            // 因此返回值要加回范围起点，才能按全串索引取子串。
+            guard let entryRegex else { throw ParseError.fieldStructureInvalid }
+            let searchRange = NSRange(
+                body.index(body.startIndex, offsetBy: offset) ..< body.endIndex,
+                in: body
+            )
+            guard let match = entryRegex.firstMatch(in: body, range: searchRange) else {
+                throw ParseError.fieldStructureInvalid
+            }
+            let base = searchRange.location
+            let matchRange = match.range(at: 0)
+            offset = matchRange.location + base + matchRange.length
+            let key = try decodeXMLString(Self.substring(body, NSRange(location: match.range(at: 1).location + base, length: match.range(at: 1).length)))
             if fields[key] != nil { throw ParseError.duplicateField }
-            let type = Self.substring(body, match.range(at: 2))
-            let text = Self.substring(body, match.range(at: 3))
-            guard type == Self.substring(body, match.range(at: 4)) else {
+            let type = Self.substring(body, NSRange(location: match.range(at: 2).location + base, length: match.range(at: 2).length))
+            let text = Self.substring(body, NSRange(location: match.range(at: 3).location + base, length: match.range(at: 3).length))
+            guard type == Self.substring(body, NSRange(location: match.range(at: 4).location + base, length: match.range(at: 4).length)) else {
                 throw ParseError.fieldStructureInvalid
             }
             fields[key] = Field(type: type, text: text)

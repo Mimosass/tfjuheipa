@@ -69,10 +69,11 @@ final class PairingContentTests: XCTestCase {
     }
 
     func testRejectsNonCanonicalBase64() {
-        // 解码后重新编码必须一致；带内部空白的非规范形式应被拒。
+        // 解析器会先剥离 \t\n\r 空白，所以用去掉 padding 的形式构造真正
+        // 非规范的 base64：解码后重新编码会补回 padding，判定必须拒绝。
         let raw = Data(repeating: 0xAB, count: 32)
         let text = raw.base64EncodedString()
-        let nonCanonical = String(text.prefix(8)) + " " + String(text.suffix(text.count - 8))
+        let nonCanonical = text.replacingOccurrences(of: "=", with: "")
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <plist version="1.0"><dict>
