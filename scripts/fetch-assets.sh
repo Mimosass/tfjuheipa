@@ -37,6 +37,22 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# 本地包优先：支持显式传入 TF_SCRIPTING_PACKAGE，或自动查找仓库同级目录的 .scripting。
+LOCAL_PACKAGE="${TF_SCRIPTING_PACKAGE:-}"
+if [ -z "$LOCAL_PACKAGE" ]; then
+  for candidate in \
+    "$ROOT/TestFlight魔法攻击.scripting" \
+    "$ROOT/../TestFlight魔法攻击.scripting" \
+    "$ROOT/../tf_magic.scripting"; do
+    if [ -f "$candidate" ]; then LOCAL_PACKAGE="$candidate"; break; fi
+  done
+fi
+
+if [ -n "$LOCAL_PACKAGE" ] && [ -f "$LOCAL_PACKAGE" ]; then
+  echo "使用本地脚本包：$LOCAL_PACKAGE"
+  cp "$LOCAL_PACKAGE" "$TMP/package.scripting"
+fi
+
 URLS=(
   "https://raw.githubusercontent.com/$UPSTREAM_OWNER/$UPSTREAM_REPO/$UPSTREAM_REF/$UPSTREAM_FILE"
   "https://cdn.jsdelivr.net/gh/$UPSTREAM_OWNER/$UPSTREAM_REPO@$UPSTREAM_REF/$UPSTREAM_FILE"
@@ -49,7 +65,11 @@ download() {
 }
 
 ok=0
+if [ -f "$TMP/package.scripting" ]; then
+  ok=1
+fi
 for url in "${URLS[@]}"; do
+  if [ "$ok" = "1" ]; then break; fi
   if download "$url"; then ok=1; break; fi
   echo "该地址失败，尝试下一个" >&2
 done
@@ -63,8 +83,8 @@ mkdir -p "$TMP/out"
 ditto -x -k "$TMP/package.scripting" "$TMP/out"
 
 mkdir -p "$STORE_LOGIN" "$STARTUP_WEB"
-cp "$TMP/out/assets/store-login/." "$STORE_LOGIN/" -R
-cp "$TMP/out/assets/startup-web/." "$STARTUP_WEB/" -R
+cp -R "$TMP/out/assets/store-login/." "$STORE_LOGIN/"
+cp -R "$TMP/out/assets/startup-web/." "$STARTUP_WEB/"
 
 ACTUAL="$(shasum -a 256 "$STORE_LOGIN/sap.wasm" | awk '{print $1}')"
 if [ "$ACTUAL" != "$SAP_SHA256" ]; then
