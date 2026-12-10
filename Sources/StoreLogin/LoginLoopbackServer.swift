@@ -148,31 +148,41 @@ final class LoginLoopbackServer: @unchecked Sendable {
         return range.lowerBound
     }
 
-    private func respond(to header: Data, on connection: NWConnection) {
+    /// 解析请求首行，返回方法与路径。供离线测试。
+    static func parseRequestLine(_ header: Data) -> (method: String, path: String)? {
         guard let text = String(data: header, encoding: .utf8),
-              let firstLine = text.components(separatedBy: "\r\n").first else {
+              let firstLine = text.components(separatedBy: "\r\n").first else { return nil }
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        let rawPath = parts[1].split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+        return (String(parts[0]), rawPath.removingPercentEncoding ?? rawPath)
+    }
+
+    /// 把请求路径解析为资源名；`nil` 表示必须拒绝（穿越、绝对路径、空）。
+    static func resolveResourceName(_ path: String) -> String? {
+        let normalized = path.isEmpty || path == "/" ? "/index.html" : path
+        let name = normalized.hasPrefix("/") ? String(normalized.dropFirst()) : normalized
+        guard !name.contains(".."), !name.hasPrefix("/"), !name.isEmpty else { return nil }
+        return name
+    }
+
+    private func respond(to header: Data, on connection: NWConnection) {
+        guard let (method, path) = Self.parseRequestLine(header) else {
             Self.send(status: 400, mime: "text/plain", body: Data("bad request".utf8), on: connection)
             return
         }
-        let parts = firstLine.split(separator: " ")
-        guard parts.count >= 2, parts[0] == "GET" else {
+        guard method == "GET" else {
             Self.send(status: 405, mime: "text/plain", body: Data("method not allowed".utf8), on: connection)
             return
         }
-        // 去掉查询串并做百分号解码。
-        let rawPath = parts[1].split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
-        let decoded = rawPath.removingPercentEncoding ?? rawPath
-        let path = decoded.isEmpty || decoded == "/" ? "/index.html" : decoded
-
-        if path == "/index.html" {
-            Self.send(status: 200, mime: "text/html", body: Data(Self.bootstrapHTML.utf8), on: connection)
+        // resolveResourceName 已含目录穿越拒绝。
+        guard let name = Self.resolveResourceName(path) else {
+            Self.send(status: 400, mime: "text/plain", body: Data("bad path".utf8), on: connection)
             return
         }
 
-        let name = path.hasPrefix("/") ? String(path.dropFirst()) : path
-        // 拒绝任何目录穿越。
-        guard !name.contains(".."), !name.hasPrefix("/"), !name.isEmpty else {
-            Self.send(status: 400, mime: "text/plain", body: Data("bad path".utf8), on: connection)
+        if name == "index.html" {
+            Self.send(status: 200, mime: "text/html", body: Data(Self.bootstrapHTML.utf8), on: connection)
             return
         }
 
