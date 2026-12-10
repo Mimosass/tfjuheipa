@@ -72,7 +72,7 @@ final class PairingContentTests: XCTestCase {
         // 解码后重新编码必须一致；带内部空白的非规范形式应被拒。
         let raw = Data(repeating: 0xAB, count: 32)
         let text = raw.base64EncodedString()
-        let nonCanonical = text.inserting(" ", at: text.index(text.startIndex, offsetBy: 8))
+        let nonCanonical = String(text.prefix(8)) + " " + String(text.suffix(text.count - 8))
         let xml = """
         <?xml version="1.0" encoding="UTF-8"?>
         <plist version="1.0"><dict>
