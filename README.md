@@ -37,13 +37,15 @@
 | TLS 1.3 外部 PSK 客户端（psK_dhe_ke + AES-GCM） | ✅ 已实现（未真机验证） |
 | RSD 隧道：服务发现 + XPC 通道 | ✅ 已实现（未真机验证） |
 | `-ServerRoot` 启动链：launchapplication → CoreDevice.output | ✅ 已实现（未真机验证） |
-| 开发者镜像：下载/签名/上传挂载/cryptex | ⛔ 未实现（启动前置条件） |
+| 开发者镜像：清单/下载/SHA-384 校验/原子缓存 | ✅ 已实现（摘要已与真实文件核对） |
+| 开发者镜像：个性化签名/上传挂载/cryptex | ⛔ 未实现（启动前置条件） |
 
 未接通的部分**不会伪造成功**：UI 会如实抛出错误并写入运行日志。
 
 ### 验证状态（必须分清）
 
 - **有机器验证**：TLV8 / OPACK / XPC / SRP 的编码与算法，均有与参考实现逐字节对拍的记录（XPC 用 Node 跑源实现取黄金字节，SRP 用 Python 参考实现对比 B/K/M1/M2 五组向量）。
+- **外部核对**：开发者镜像清单的 SHA-384 与长度已对真实文件验证（`Image.dmg` 15,733,248 字节 / `Image.dmg.trustcache` 1,895 字节，两枚摘要逐位一致）。
 - **仅编译验证**：TLS 1.3 PSK 握手、RSD 服务发现、`launchapplication` 调用链。它们依赖真机上的设备行为，**尚未在设备上跑通**。
 - **已知待校准点**：隧道外部 PSK 的 identity 取值（见 `RSDPSKIdentity`）、开发者镜像未实现（设备没有镜像时 appservice 不会出现）。
 

@@ -104,7 +104,19 @@ actor RSDCoordinator {
         let services = try await tunnel.listServices(refresh: true, timeout: 10)
         log("设备服务 \(services.count) 项")
         guard let appService = services.first(where: { $0.name == TestFlightLauncher.appServiceName }) else {
-            throw RSDError.imageFailed("设备尚未发布 \(TestFlightLauncher.appServiceName)，需要先安装开发者镜像")
+            // 服务不存在通常意味着开发者镜像未挂载：先把镜像文件准备好（真实下载 + 校验），
+            // 签名与上传挂载尚未接入，因此这里如实报错而不是假装成功。
+            log("服务表中没有 \(TestFlightLauncher.appServiceName)，尝试准备开发者镜像")
+            do {
+                let prepared = try await DeveloperImage.readVerifiedAssets(
+                    isCancelled: { self.flag.isCancelled },
+                    report: report
+                )
+                log("开发者镜像已校验：Image.dmg \(prepared.image.count) 字节，trustcache \(prepared.trustcache.count) 字节")
+            } catch {
+                throw RSDError.imageFailed(error.localizedDescription)
+            }
+            throw RSDError.imageFailed("镜像文件已就绪，但个性化签名与上传挂载尚未接入")
         }
 
         if flag.isCancelled { throw RSDError.cancelled }
