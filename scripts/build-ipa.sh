@@ -59,6 +59,9 @@ echo "== 打包 IPA =="
 STAGE="$(mktemp -d)"
 mkdir -p "$STAGE/Payload"
 cp -R "$APP" "$STAGE/Payload/"
+# 仓库占位文件不该进包：XcodeGen 按 folder 引用资源，会把它们一并带上。
+find "$STAGE/Payload" -name ".gitkeep" -delete
+find "$STAGE/Payload" -name ".DS_Store" -delete
 # -X 去掉扩展属性；iOS 侧载不依赖它们。
 (cd "$STAGE" && zip -qry -X "$DIST/TFRelay.ipa" Payload)
 rm -rf "$STAGE"
@@ -68,6 +71,10 @@ ls -lh "$DIST/TFRelay.ipa"
 shasum -a 256 "$DIST/TFRelay.ipa" | tee "$DIST/TFRelay.ipa.sha256"
 
 echo "== 包内清单抽检 =="
+if unzip -l "$DIST/TFRelay.ipa" | grep -qE "\.gitkeep|\.DS_Store"; then
+  echo "包内残留占位文件" >&2
+  exit 1
+fi
 unzip -l "$DIST/TFRelay.ipa" | grep -E "Payload/TFRelay.app/(TFRelay$|Info.plist|StoreLogin/sap.wasm)" || true
 
 echo "完成：$DIST/TFRelay.ipa"
