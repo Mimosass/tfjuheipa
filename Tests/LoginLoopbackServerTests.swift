@@ -87,13 +87,44 @@ final class LoginLoopbackServerTests: XCTestCase {
             using: .tcp
         )
         let queue = DispatchQueue(label: "test.loopback.client")
+        // 必须等连接进入 .ready 再发送：提前发送在 iOS 上会被丢弃，
+        // 表现为服务端收到 0 字节并 reset。
+        let ready = DispatchSemaphore(value: 0)
+        var startFailure: Error?
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                ready.signal()
+            case .failed(let error), .waiting(let error):
+                startFailure = error
+                ready.signal()
+            case .cancelled:
+                ready.signal()
+            default:
+                break
+            }
+        }
         connection.start(queue: queue)
         defer { connection.cancel() }
 
+        guard ready.wait(timeout: .now() + 10) == .success else {
+            throw NSError(domain: "test", code: 3, userInfo: [NSLocalizedDescriptionKey: "连接未就绪"])
+        }
+        if let startFailure {
+            throw NSError(domain: "test", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "连接失败：\(startFailure.localizedDescription)"
+            ])
+        }
+
         let request = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
         let sent = DispatchSemaphore(value: 0)
-        connection.send(content: Data(request.utf8), completion: .contentProcessed { _ in sent.signal() })
-        _ = sent.wait(timeout: .now() + 10)
+        connection.send(content: Data(request.utf8), completion: .contentProcessed { error in
+            if let error { startFailure = error }
+            sent.signal()
+        })
+        guard sent.wait(timeout: .now() + 10) == .success else {
+            throw NSError(domain: "test", code: 5, userInfo: [NSLocalizedDescriptionKey: "发送超时"])
+        }
 
         var buffer = Data()
         let done = DispatchSemaphore(value: 0)
