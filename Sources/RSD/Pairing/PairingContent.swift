@@ -46,13 +46,15 @@ enum PairingContent {
 
     // MARK: 解析
 
-    /// 从 NSRange 取出子串（避免 Range(_:in:) 对 NSRange 的歧义）。
+    /// 按 utf16 偏移取子串；越界返回空串而不是崩溃。
     private static func substring(_ text: String, _ range: NSRange) -> String {
+        let total = text.utf16.count
         guard range.location >= 0,
-              range.location + range.length <= text.utf16.count else { return "" }
-        let start = text.index(text.startIndex, offsetBy: range.location)
-        let end = text.index(start, offsetBy: range.length)
-        return String(text[start ... end])
+              range.length >= 0,
+              range.location + range.length <= total else { return "" }
+        let start = text.utf16.index(text.utf16.startIndex, offsetBy: range.location)
+        let end = text.utf16.index(start, offsetBy: range.length)
+        return String(text.utf16[start ..< end]) ?? ""
     }
 
     static func parse(_ xml: String) throws -> PairingRecord {
@@ -61,40 +63,49 @@ enum PairingContent {
         var root = xml
         if root.hasPrefix("\u{FEFF}") { root.removeFirst() }
         let headerPattern = #"^\s*(?:<\?xml\s+version="1\.0"(?:\s+encoding="UTF-8")?\s*\?>\s*)?(?:<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN" "http:\/\/www\.apple\.com\/DTDs\/PropertyList-1\.0\.dtd">\s*)?<plist\s+version="1\.0"\s*>\s*<dict>([\s\S]*?)<\/dict>\s*<\/plist>\s*$"#
-        guard let regex = try? NSRegularExpression(pattern: headerPattern, options: [.dotMatchesLineSeparators]),
-              let match = regex.firstMatch(in: root, range: NSRange(root.startIndex ... root.endIndex, in: root)),
-              match.numberOfRanges > 1 else {
+        // 全程用 utf16 偏移构造 NSRange：避免 String.Index 与 NSRange 互转时的
+        // 相对位置歧义（此前因此在多字段输入上越界崩溃）。
+        guard let headerRegex = try? NSRegularExpression(pattern: headerPattern, options: [.dotMatchesLineSeparators]),
+              let headerMatch = headerRegex.firstMatch(
+                  in: root,
+                  range: NSRange(location: 0, length: root.utf16.count)
+              ),
+              headerMatch.numberOfRanges > 1 else {
             throw ParseError.notXmlPlist
         }
-        let body = Self.substring(root, match.range(at: 1))
+        let body = Self.substring(root, headerMatch.range(at: 1))
 
         var fields: [String: Field] = [:]
         let entry = #"\s*<key>([^<]*)<\/key>\s*<(string|data)>([^<]*)<\/(string|data)>"#
-        let entryRegex = try? NSRegularExpression(pattern: entry, options: [.dotMatchesLineSeparators])
-        var offset = 0
-        while body.dropFirst(offset).trimmingCharacters(in: .whitespacesAndNewlines).count > 0 {
-            // 从 offset 起搜索。NSRange 的 location 是相对传入 range 的，
-            // 因此返回值要加回范围起点，才能按全串索引取子串。
-            guard let entryRegex else { throw ParseError.fieldStructureInvalid }
-            let searchRange = NSRange(
-                body.index(body.startIndex, offsetBy: offset) ..< body.endIndex,
-                in: body
-            )
-            guard let match = entryRegex.firstMatch(in: body, range: searchRange) else {
+        guard let entryRegex = try? NSRegularExpression(pattern: entry, options: [.dotMatchesLineSeparators]) else {
+            throw ParseError.fieldStructureInvalid
+        }
+        // 一次性取出全部匹配（绝对偏移），再逐段校验匹配之间的内容只能是空白：
+        // 这样既不依赖增量 offset，也保证了「平铺、无嵌套」的结构约束。
+        let bodyRange = NSRange(location: 0, length: body.utf16.count)
+        var cursor = 0
+        for match in entryRegex.matches(in: body, range: bodyRange) {
+            let whole = match.range(at: 0)
+            let gap = NSRange(location: cursor, length: max(0, whole.location - cursor))
+            if !Self.substring(body, gap).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw ParseError.fieldStructureInvalid
             }
-            let base = searchRange.location
-            let matchRange = match.range(at: 0)
-            offset = matchRange.location + base + matchRange.length
-            let key = try decodeXMLString(Self.substring(body, NSRange(location: match.range(at: 1).location + base, length: match.range(at: 1).length)))
+            cursor = whole.location + whole.length
+
+            let key = try decodeXMLString(Self.substring(body, match.range(at: 1)))
             if fields[key] != nil { throw ParseError.duplicateField }
-            let type = Self.substring(body, NSRange(location: match.range(at: 2).location + base, length: match.range(at: 2).length))
-            let text = Self.substring(body, NSRange(location: match.range(at: 3).location + base, length: match.range(at: 3).length))
-            guard type == Self.substring(body, NSRange(location: match.range(at: 4).location + base, length: match.range(at: 4).length)) else {
+            let type = Self.substring(body, match.range(at: 2))
+            let text = Self.substring(body, match.range(at: 3))
+            guard type == Self.substring(body, match.range(at: 4)) else {
                 throw ParseError.fieldStructureInvalid
             }
             fields[key] = Field(type: type, text: text)
         }
+        let tail = NSRange(location: cursor, length: max(0, body.utf16.count - cursor))
+        if !Self.substring(body, tail).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ParseError.fieldStructureInvalid
+        }
+        if fields.isEmpty { throw ParseError.fieldStructureInvalid }
 
         guard let identifierField = fields["identifier"], identifierField.type == "string" else {
             throw ParseError.identifierNotString
