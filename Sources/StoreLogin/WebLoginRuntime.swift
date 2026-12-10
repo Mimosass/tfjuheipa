@@ -4,16 +4,19 @@ import WebKit
 // MARK: - 登录运行时（WASM）
 
 // 对应源项目 assets/store-login/* 与 src/accounts/login/runtime.ts：
-// 用 WKWebView 承载 bridge.mjs，页面与资源由自定义 scheme 从包内提供，
+// 用 WKWebView 承载 bridge.mjs，页面与资源由本地回环 HTTP 服务从包内提供，
 // AMD/SAP 计算跑在页面里的 Web Worker（sap.wasm + unicorn 模拟 x86）。
 //
-// 与源实现的差异：源项目起了一个本地 HTTP 服务；这里改用 WKURLSchemeHandler，
-// 因为 App 内没必要真的监听端口。scheme 固定 tflogin://local/。
+// 加载方式与源实现一致：`http://127.0.0.1:<port>/`（源项目 src/accounts/login/runtime.ts）。
+// 不用自定义 scheme 的原因：动态 import、Worker 与 WebAssembly 都要求安全上下文，
+// 自定义 scheme 是否被 WKWebView 认可在 iOS 27 上没有文档保证，回环 HTTP 是已验证路径。
+
 
 enum LoginRuntimeError: LocalizedError {
     case resourceMissing(String)
     case loadFailed(String)
     case scriptFailed(String)
+    case serverStartFailed(String)
     case closed
     case cancelled
 
@@ -22,105 +25,11 @@ enum LoginRuntimeError: LocalizedError {
         case .resourceMissing(let name): return "缺少登录运行时资源：\(name)"
         case .loadFailed(let message): return "登录运行时加载失败：\(message)"
         case .scriptFailed(let message): return "登录运行时脚本失败：\(message)"
+        case .serverStartFailed(let message): return "无法启动登录运行时本地服务：\(message)"
         case .closed: return "登录运行时已结束，请重试"
         case .cancelled: return "已取消登录"
         }
     }
-}
-
-// MARK: - scheme 服务
-
-/// 把包内 StoreLogin 目录按路径提供出去；`/` 返回引导页。
-final class LoginSchemeHandler: NSObject, WKURLSchemeHandler {
-    static let scheme = "tflogin"
-    static let host = "local"
-
-    private let root: URL?
-    private let lock = NSLock()
-    private var active: Set<ObjectIdentifier> = []
-
-    init(root: URL?) {
-        self.root = root
-    }
-
-    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
-        lock.lock(); active.insert(ObjectIdentifier(urlSchemeTask)); lock.unlock()
-
-        guard let url = urlSchemeTask.request.url else {
-            finish(urlSchemeTask, status: 400, data: Data(), mime: "text/plain")
-            return
-        }
-
-        let path = url.path.isEmpty || url.path == "/" ? "/index.html" : url.path
-        if path == "/index.html" {
-            finish(urlSchemeTask, status: 200, data: Data(Self.bootstrapHTML.utf8), mime: "text/html")
-            return
-        }
-
-        guard let root else {
-            finish(urlSchemeTask, status: 404, data: Data(), mime: "text/plain")
-            return
-        }
-
-        let name = path.hasPrefix("/") ? String(path.dropFirst()) : path
-        guard !name.contains(".."), !name.hasPrefix("/") else {
-            finish(urlSchemeTask, status: 400, data: Data(), mime: "text/plain")
-            return
-        }
-
-        let file = root.appendingPathComponent(name)
-        guard let data = try? Data(contentsOf: file) else {
-            finish(urlSchemeTask, status: 404, data: Data(), mime: "text/plain")
-            return
-        }
-        finish(urlSchemeTask, status: 200, data: data, mime: Self.mime(for: file.pathExtension))
-    }
-
-    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
-        lock.lock(); active.remove(ObjectIdentifier(urlSchemeTask)); lock.unlock()
-    }
-
-    private func finish(_ task: any WKURLSchemeTask, status: Int, data: Data, mime: String) {
-        lock.lock()
-        let stillActive = active.contains(ObjectIdentifier(task))
-        lock.unlock()
-        guard stillActive else { return }
-
-        let response = HTTPURLResponse(
-            url: task.request.url ?? URL(string: "\(Self.scheme)://\(Self.host)/")!,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Content-Type": mime,
-                "Content-Length": "\(data.count)",
-                "Cache-Control": "no-store",
-                "Access-Control-Allow-Origin": "*"
-            ]
-        )!
-        task.didReceive(response)
-        task.didReceive(data)
-        task.didFinish()
-
-        lock.lock(); active.remove(ObjectIdentifier(task)); lock.unlock()
-    }
-
-    private static func mime(for ext: String) -> String {
-        switch ext.lowercased() {
-        case "html": return "text/html"
-        case "js", "mjs": return "text/javascript"
-        case "wasm": return "application/wasm"
-        case "json": return "application/json"
-        case "css": return "text/css"
-        default: return "application/octet-stream"
-        }
-    }
-
-    /// 引导页：只负责给出同源上下文，真正的逻辑在 bridge.mjs。
-    static let bootstrapHTML = #"""
-    <!doctype html>
-    <html><head><meta charset="utf-8"><title>登录运行时</title></head>
-    <body><script type="module">void 0;</script></body></html>
-    """#
 }
 
 // MARK: - 运行时
@@ -129,6 +38,8 @@ final class LoginSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 final class WebLoginRuntime: NSObject {
     private let webView: WKWebView
+    private let resourceRoot: URL
+    private var server: LoginLoopbackServer?
     private var closed = false
     private var cancelled = false
     private let stateStore: (Any) -> Bool
@@ -157,9 +68,9 @@ final class WebLoginRuntime: NSObject {
         }
         self.stateStore = stateStore
         self.sapNetwork = sapNetwork
+        self.resourceRoot = root
 
         let configuration = WKWebViewConfiguration()
-        configuration.setURLSchemeHandler(LoginSchemeHandler(root: root), forURLScheme: LoginSchemeHandler.scheme)
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
 
@@ -181,8 +92,12 @@ final class WebLoginRuntime: NSObject {
     // MARK: 启动
 
     func start(identity: LoginIdentity, savedState: Any?) async throws {
-        let url = URL(string: "\(LoginSchemeHandler.scheme)://\(LoginSchemeHandler.host)/index.html")!
-        try await load(url)
+        guard !closed else { throw LoginRuntimeError.closed }
+        // 起本地回环服务：与源项目一致，用 http://127.0.0.1 提供安全上下文。
+        let server = LoginLoopbackServer(root: resourceRoot)
+        let base = try server.start()
+        self.server = server
+        try await load(base)
 
         let stateJSON: String
         if let savedState, JSONSerialization.isValidJSONObject(savedState) {
@@ -201,6 +116,8 @@ final class WebLoginRuntime: NSObject {
     func close() {
         guard !closed else { return }
         closed = true
+        server?.stop()
+        server = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "saveState")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "sapNetwork")
         webView.stopLoading()
