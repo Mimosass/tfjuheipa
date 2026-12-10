@@ -67,6 +67,11 @@ import Foundation
 //    这个不变量。
 // 4. 次要怀疑项：`legacy_session_id` 必须 32 字节且被 ServerHello 原样回显；`key_share`
 //    的群必须是我们 offer 的 x25519。
+// 5. 兜底项：本实现**不发** dummy change_cipher_spec（中间件兼容用，RFC 8446 附录 D.4
+//    的话题）。我们发送 32 字节 legacy_session_id 就已经在「兼容模式」的形态上，但对端
+//    按规范必须忽略 CCS，也不会要求我们发；这条直连设备、没有中间件，所以省掉了。如果
+//    真机在 ServerHello 之后毫无响应地卡住，可以先把下面标记处打开、在 ClientHello 之后
+//    插一条 `14 03 03 00 01 01` 再试，用来排除「对端实现要求兼容模式收尾」这种少见情况。
 //
 // ## 依赖约定
 //
@@ -983,11 +988,17 @@ final class TLSPSKClient: @unchecked Sendable {
                 "preSharedKey 必须是 32 字节，实际 \(configuration.preSharedKey.count) 字节"
             )
         }
-        guard !configuration.identity.isEmpty else {
-            throw TLSPSKError.invalidConfiguration("identity 不能为空")
-        }
+        // identity 在这里**原样透传**，不做「必须非空」的本地拦截。
+        //
+        // 理由：RFC 8446 的 PskIdentity.identity 声明是 <1..2^16-1>（至少 1 字节），但
+        // 外部 PSK 的 identity 是**对端实现**约定出来的标签，个别栈就用空 identity。本地
+        // 抢先报「配置无效」会把本该由设备给出的线级答案（unknown_psk_identity 之类）
+        // 挡住，反而更难校准。identity 传错时对端的行为是确定的：通常回
+        // unknown_psk_identity(115) / illegal_parameter(47)，错误描述里会带 alert 名字。
         guard configuration.identity.count <= 0xFFFF else {
-            throw TLSPSKError.invalidConfiguration("identity 超过 65535 字节")
+            throw TLSPSKError.invalidConfiguration(
+                "identity 超过 65535 字节（\(configuration.identity.count)）"
+            )
         }
 
         let pskHash = Self.pskHash
@@ -1033,6 +1044,12 @@ final class TLSPSKClient: @unchecked Sendable {
 
         transcript.append(clientHello)
         try await sendPlaintextRecord(clientHello, type: ContentType.handshake)
+
+        // 【中间件兼容开关，默认关闭】按文件头的第 5 条：本实现不发 dummy CCS。
+        // 若真机在 ClientHello 之后毫无响应地卡住，把下面这行打开再试一次，用来排除
+        // 「对端要求兼容模式收尾」的少见情况（记录内容就是一个字节 0x01）：
+        //   try await sendPlaintextRecord(Data([0x01]), type: ContentType.changeCipherSpec)
+
 
         // ---- 4. ServerHello ----
         let serverHelloMessage = try await nextHandshakeMessage()
@@ -1313,7 +1330,19 @@ final class TLSPSKClient: @unchecked Sendable {
         body.append(TLSWire.vec8(sessionID)) // legacy_session_id：固定 32 字节
         body.append(TLSWire.vec16(cipherSuites))
         body.append(TLSWire.vec8(TLSWire.u8(0))) // legacy_compression_methods = [ null(0) ]
-        body.append(TLSWire.vec16(TLSWire.join(extensions)))
+
+        // 扩展区的总长度同样必须按「binder 已经存在」来计算：此刻 extensions 里只有 binder
+        // 的**长度字段**，binder 本体的 bindersTotalLength 个字节是调用方之后才补上的。
+        // 少算这一段会让服务器的 ClientHello 解析直接错位（RFC 8446 §4.2.11.2 明确要求
+        // 「including the overall length, the length of the extensions block, and the
+        // length of the pre_shared_key extension 都按 binders 存在来写」）。
+        let joinedExtensions = TLSWire.join(extensions)
+        let extensionsLength = joinedExtensions.count + bindersTotalLength
+        guard extensionsLength <= 0xFFFF else {
+            throw TLSPSKError.internalFailure("ClientHello 扩展区超过 65535 字节")
+        }
+        body.append(TLSWire.u16(UInt16(extensionsLength)))
+        body.append(joinedExtensions)
 
         // 握手头里的长度必须按「binder 存在」写，所以是 body + binder 条目长度。
         let fullBodyLength = body.count + bindersTotalLength
