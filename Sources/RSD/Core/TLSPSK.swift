@@ -234,7 +234,10 @@ enum TLSPSKError: LocalizedError {
 // MARK: - 线上编码
 
 /// TLS 的大端定长编码。所有长度前缀都在这里生成，避免各调用点手写字节。
-private enum TLSWire {
+/// TLS 线格式编码辅助。
+/// 内部可见（而非 private）：这些函数正是当初 ClientHello extension 长度漏算 binder
+/// 那类缺陷的高发处，需要常驻单元测试覆盖。
+enum TLSWire {
 
     static func u8(_ value: UInt8) -> Data {
         Data([value])
