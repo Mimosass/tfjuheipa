@@ -30,6 +30,17 @@ enum Bytes {
         return withUnsafeBytes(of: &big) { Data($0) }
     }
 
+    static func u32be(_ value: UInt32) -> Data {
+        var big = value.bigEndian
+        return withUnsafeBytes(of: &big) { Data($0) }
+    }
+
+    static func readU32BE(_ data: Data, _ offset: Int) throws -> UInt32 {
+        guard offset >= 0, offset + 4 <= data.count else { throw ByteReadError.truncated }
+        let slice = data[data.startIndex + offset ..< data.startIndex + offset + 4]
+        return slice.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+    }
+
     static func u32le(_ value: UInt32) -> Data {
         var little = value.littleEndian
         return withUnsafeBytes(of: &little) { Data($0) }
