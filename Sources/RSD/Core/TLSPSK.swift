@@ -849,6 +849,12 @@ final class TLSPSKClient: @unchecked Sendable {
                 handshakeBuffer.append(record.content)
                 try await drainPostHandshakeMessages()
             case ContentType.alert:
+                // close_notify(0) 是对端「正常收尾」的信号，按 EOF 处理（返回 nil），
+                // 其它 alert 才当错误抛出并带上 RFC 8446 §6.2 的名字。
+                if record.content.count >= 2, [UInt8](record.content)[1] == 0 {
+                    closed = true
+                    return nil
+                }
                 throw Self.alertError(from: record.content)
             case ContentType.changeCipherSpec:
                 // 部分中间件兼容实现会插入明文 CCS，按 RFC 8446 §5 静默丢弃。
