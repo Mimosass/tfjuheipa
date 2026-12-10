@@ -63,7 +63,7 @@ struct AccountsPage: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .glassSurface(.emphasized, in: Circle(), interactive: true)
@@ -85,7 +85,7 @@ struct AccountsPage: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)

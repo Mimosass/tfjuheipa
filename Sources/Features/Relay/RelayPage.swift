@@ -49,11 +49,12 @@ struct RelayPage: View {
                         Task { await relay.probeLoopback() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.caption.weight(.semibold))
+                            .font(.callout.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .glassSurface(.plain, in: Circle(), interactive: true)
-                    .frame(width: 28, height: 28)
                     .accessibilityLabel("重新检测回环地址")
                 }
 
