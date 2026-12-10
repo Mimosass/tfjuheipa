@@ -121,9 +121,17 @@ enum AccountDecoder {
     static func decodeAccount(from value: Any) throws -> StoreAccount {
         guard let dict = value as? [String: Any] else { throw AccountDecodingError.incomplete }
 
+        /// `optional` 为真时：键缺失或值为 null 都返回 nil（与源实现一致，
+        /// `accountId` / `appleId` 本来就是可选字段）；非可选字段缺失才报错。
         func requireText(_ key: String, optional: Bool = false) throws -> String? {
-            let raw = dict[key]
-            if optional, raw is NSNull { return nil }
+            guard let raw = dict[key] else {
+                if optional { return nil }
+                throw AccountDecodingError.incomplete
+            }
+            if raw is NSNull {
+                if optional { return nil }
+                throw AccountDecodingError.incomplete
+            }
             guard let text = raw as? String, !text.isEmpty else { throw AccountDecodingError.incomplete }
             return text
         }
