@@ -48,7 +48,8 @@ struct WorkspaceHeader: View {
         } label: {
             Image(systemName: theme.preference.symbol)
                 .font(.body.weight(.semibold))
-                .frame(width: 34, height: 34)
+                // 视觉直径保持紧凑，命中区域补到 44pt（iOS 触摸目标下限）。
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

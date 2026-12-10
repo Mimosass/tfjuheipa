@@ -115,6 +115,8 @@ struct StatusPill: View {
     var color: Color
     var pulsing: Bool = false
     @State private var phase: Bool = false
+    /// 开启「减弱动态效果」时只保留静态圆点，不做缩放脉冲。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 6) {
@@ -131,7 +133,7 @@ struct StatusPill: View {
         .padding(.vertical, 5)
         .glassSurface(.plain, in: Capsule())
         .onAppear {
-            guard pulsing else { return }
+            guard pulsing, !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 phase = true
             }

@@ -92,6 +92,8 @@ enum Palette {
 /// 只铺一层 MeshGradient：液态玻璃需要「有内容的背景」才有折射感，纯色背景会让玻璃看起来像实心块。
 struct AmbientBackground: View {
     @Environment(\.colorScheme) private var scheme
+    /// 开启「减弱动态效果」时不播放漂移：高光位移对前庭敏感用户不友好。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drift: Double = 0
 
     var body: some View {
@@ -127,9 +129,14 @@ struct AmbientBackground: View {
         }
         .ignoresSafeArea()
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 18).repeatForever(autoreverses: true)) {
                 drift = .pi
             }
+        }
+        .onChange(of: reduceMotion) { _, enabled in
+            // 关闭时停止漂移：直接回到静止位置，不做过渡动画。
+            if enabled { withAnimation(nil) { drift = 0 } }
         }
         .accessibilityHidden(true)
     }
