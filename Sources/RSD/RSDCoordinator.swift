@@ -357,6 +357,24 @@ actor RSDCoordinator {
         return try DeveloperImageSigner.parseTicket(statusCode: status, body: text)
     }
 
+    // MARK: 导入与导出
+
+    /// 导入配对：只有真实 pair-verify 通过后才保存，失败保留原记录。
+    func importPairing(_ record: PairingRecord, log: @escaping @Sendable (String) -> Void) async throws {
+        flag.reset()
+        log("正在验证导入的配对记录")
+        let pairing = try await connectPairing(record, log: log)
+        try record.save()
+        log("导入成功：\(record.deviceName.isEmpty ? "本机" : record.deviceName)（\(pairing.host):\(pairing.port)）")
+        await pairing.client.close()
+    }
+
+    /// 导出配对内容到系统分享面板。
+    func exportPairing(log: @escaping @Sendable (String) -> Void) -> URL? {
+        guard let record = PairingRecord.load() else { return nil }
+        return PairingContent.exportToShare(record: record, log: log)
+    }
+
     // MARK: 配对连接
 
     struct VerifiedPairing {

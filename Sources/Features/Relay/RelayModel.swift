@@ -225,6 +225,85 @@ final class RelayModel {
         await task.value
     }
 
+    // MARK: 导入 / 导出配对
+
+    /// 请求导入配对（由根视图负责呈现文件选择器或粘贴面板）。
+    func startImportPairing() {
+        guard !isBusy else { return }
+        NotificationCenter.default.post(
+            name: TFRelayNotification.importPairingRequested,
+            object: nil
+        )
+    }
+
+    /// 从文件导入：解析失败只在面板外记录日志，不改变配对状态。
+    func importPairing(file url: URL) {
+        do {
+            let record = try PairingContent.readSelectedFile(url: url)
+            importPairing(record: record, source: "文件")
+        } catch {
+            append(.error, error.localizedDescription)
+            Feedback.failure()
+        }
+    }
+
+    /// 解析粘贴内容并导入。格式错误只在面板内提示，不改变配对状态。
+    func importPairing(text: String) {
+        do {
+            let record = try PairingContent.parse(text)
+            importPairing(record: record, source: "粘贴")
+        } catch {
+            append(.error, error.localizedDescription)
+            Feedback.failure()
+        }
+    }
+
+    /// 导入配对：先解析，再真 pair-verify，通过才落盘。
+    func importPairing(record: PairingRecord, source: String) {
+        guard !isBusy else { return }
+        phase = .preparing
+        append(.info, "正在验证导入的配对（\(source)）")
+        task?.cancel()
+        task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await RSDCoordinator.shared.importPairing(record, log: { message in
+                    Task { @MainActor in self.append(.info, message) }
+                })
+                let info = await RSDCoordinator.shared.pairingInfo()
+                await MainActor.run {
+                    self.pairing = info
+                    self.phase = .done
+                    self.append(.result, "配对已导入并验证通过：\(info.label)")
+                    Feedback.success()
+                }
+            } catch {
+                await MainActor.run {
+                    self.phase = .failed(error.localizedDescription)
+                    self.append(.error, error.localizedDescription)
+                    Feedback.failure()
+                }
+            }
+        }
+    }
+
+    /// 导出配对内容（由根视图响应分享请求）。
+    func exportPairing() async {
+        guard let url = await RSDCoordinator.shared.exportPairing(log: { [weak self] message in
+            Task { @MainActor in self?.append(.info, message) }
+        }) else {
+            append(.error, "尚未保存配对记录，无法导出")
+            Feedback.failure()
+            return
+        }
+        append(.info, "已生成配对内容临时文件，请在分享面板选择保存位置")
+        NotificationCenter.default.post(
+            name: TFRelayNotification.exportPairingRequested,
+            object: nil,
+            userInfo: ["url": url.path]
+        )
+    }
+
     // MARK: 配对 / 启动
 
     func performPrimaryAction() {
