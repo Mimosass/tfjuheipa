@@ -169,14 +169,14 @@ final class PairSetupSessionTests: XCTestCase {
     func testBonjourEncodeUsesLengthPrefixedEntries() throws {
         let txt: [(String, String)] = [("k", "v"), ("ab", "cd")]
         let encoded = BonjourTXT.encode(txt)
-        XCTAssertEqual(Array(encoded), Array("3k=v4ab=cd".utf8))
+        XCTAssertEqual(Array(encoded), [3, 107, 61, 118, 5, 97, 98, 61, 99, 100])
     }
 
     /// 单项超过 255 字节必须跳过，否则会破坏长度前缀格式。
     func testBonjourEncodeSkipsOversizeEntry() {
         let huge = String(repeating: "x", count: 300)
         let encoded = BonjourTXT.encode([("k", huge), ("ok", "v")])
-        XCTAssertEqual(Array(encoded), Array("4ok=v".utf8), "超长项应被跳过")
+        XCTAssertEqual(Array(encoded), [4, 111, 107, 61, 118], "超长项应被跳过")
     }
 
     /// 标识不同则 TXT 必须不同：否则两台主机会互相冒充。

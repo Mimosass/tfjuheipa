@@ -270,9 +270,23 @@ enum PairSetupRunner {
 
                 listener.start(queue: queue)
 
-                queue.asyncAfter(deadline: .now() + waitingTimeout) {
-                    state.fail(PairSetupError.timeout("等待配对"))
+                // 等待期必须轮询 shouldStop：它只在设备连上之后才会被检查，
+                // 而 withTaskCancellationHandler 只响应任务取消、不响应 shouldStop。
+                // 不轮询的话，用户点「取消」后要等满 waitingTimeout 才退出。
+                let deadline = Date().addingTimeInterval(waitingTimeout)
+                func pollStop() {
+                    guard !state.isCancelled else { return }
+                    if stop() {
+                        state.cancel()
+                        return
+                    }
+                    if Date() >= deadline {
+                        state.fail(PairSetupError.timeout("等待配对"))
+                        return
+                    }
+                    queue.asyncAfter(deadline: .now() + 0.25) { pollStop() }
                 }
+                queue.asyncAfter(deadline: .now() + 0.25) { pollStop() }
 
                 state.cleanup = {
                     listener.cancel()
