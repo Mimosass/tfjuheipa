@@ -33,8 +33,9 @@
 已实现（`Sources/RSD/Image/CryptexRemote.swift`）：四个例程的请求形态、连接顺序、
 5 条文件传输流（5,7,9,11,13）、`cferr`/`error` 判定与响应读取。
 
-仍未接线：`ensureCryptexImage` 的编排（已安装检查 → 读 assets → personalize → install → 复查）
-与 Cryptex 资源的分片下载（当前 `DeveloperImage` 的校验函数绑定在传统镜像清单上）。
+已接线：`DeveloperImage.readVerified` 泛化为按清单读取，Cryptex 用自己的 4 份资源清单与独立缓存目录；
+`RSDCoordinator.ensureCryptexImage` 完成 已安装检查 → 标识/随机数 → 签名 → 下载 → 安装 → 复查，
+并在「设备不在传统镜像支持表」且设备发布了 Cryptex 服务时自动改走该路径。
 
 | 例程 | 请求 | 说明 |
 | --- | --- | --- |

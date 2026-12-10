@@ -169,3 +169,72 @@ enum CryptexError: LocalizedError {
         }
     }
 }
+// MARK: - 资源读取与安装编排
+
+extension CryptexImage {
+    struct Assets {
+        var image: Data
+        var trustcache: Data
+        var info: Data
+        var volumehash: Data
+    }
+
+    /// 读回 4 份 Cryptex 资源（独立目录，不与传统镜像共用缓存）。
+    static func readVerifiedAssets(
+        isCancelled: () -> Bool = { false },
+        report: @escaping @Sendable (PreparationProgress) -> Void = { _ in }
+    ) async throws -> Assets {
+        let directory = try cacheDirectory()
+        let converted = assets.map {
+            DeveloperImage.Asset(name: $0.name, digest: $0.digest, size: $0.size)
+        }
+        let results = try await DeveloperImage.readVerified(
+            assets: converted,
+            remotePath: remotePath,
+            directory: directory,
+            isCancelled: isCancelled,
+            report: report
+        )
+        guard let image = results["Image.dmg"],
+              let trustcache = results["Image.dmg.trustcache"],
+              let info = results["Image.dmg.cryptex_info"],
+              let volumehash = results["Image.dmg.root_hash"] else {
+            throw DeveloperImageError.missingAsset
+        }
+        return Assets(image: image, trustcache: trustcache, info: info, volumehash: volumehash)
+    }
+
+    /// Cryptex 安装参数（协议常量，不随设备变化）。
+    static var installProperties: [(String, XpcValue)] {
+        [
+            ("auth", .uint64(XpcUInt64(0))),
+            ("client-version", .uint64(XpcUInt64(3))),
+            ("image-type-index", .uint64(XpcUInt64(10))),
+            ("nonce-persistence", .uint64(XpcUInt64(1))),
+            ("persistence", .uint64(XpcUInt64(2))),
+            ("cryptex1-properties", .dictionary([
+                ("Cryptex1,UseProductClass", .bool(Identity.useProductClass)),
+                ("MountedCryptex", .bool(false)),
+                ("Cryptex1,SubType", .uint64(XpcUInt64(Identity.subType))),
+                ("Cryptex1,NonceDomain", .uint64(XpcUInt64(Identity.nonceDomain))),
+                ("Cryptex1,Version", .string(Identity.version)),
+                ("Cryptex1,PreauthVersion", .string(Identity.preauthorizationVersion))
+            ]))
+        ]
+    }
+
+    static let ddiIdentifier = "com.apple.MobileAsset.DDI"
+
+    /// 已安装检查：`copy-installed` 返回的列表里是否有 DDI。
+    static func isInstalled(_ client: Http2Client) async throws -> Bool {
+        let result = try await CryptexRemote.request(client, routine: "copy-installed", argv: [])
+        guard let result else { return false }
+        guard case .dictionary(let pairs) = result else { throw CryptexRemoteError.invalidResponse("copy-installed") }
+        guard let array = pairs.first(where: { $0.key == "remote-cryptex-array" })?.value else { return false }
+        guard case .array(let entries) = array else { throw CryptexRemoteError.invalidResponse("copy-installed") }
+        return entries.contains { entry in
+            guard case .dictionary(let fields) = entry else { return false }
+            return fields.first { $0.key == "remote-cryptex-identifier" }?.value.stringValue == ddiIdentifier
+        }
+    }
+}

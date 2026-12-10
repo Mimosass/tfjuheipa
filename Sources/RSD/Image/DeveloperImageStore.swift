@@ -80,18 +80,19 @@ enum DeveloperImage {
         return directory
     }
 
-    /// 读回两个镜像文件（校验失败会重下）。
-    static func readVerifiedAssets(
+    /// 按给定清单读回并校验一组文件（缺失或校验失败会重下）。
+    static func readVerified(
+        assets: [Asset],
+        remotePath: String,
+        directory: URL,
         isCancelled: () -> Bool = { false },
         report: @escaping @Sendable (PreparationProgress) -> Void = { _ in }
-    ) async throws -> (image: Data, trustcache: Data) {
-        let directory = try cacheDirectory()
+    ) async throws -> [String: Data] {
         let total = assets.reduce(0) { $0 + $1.size }
         var completed = 0
         var downloaded = false
         var results: [String: Data] = [:]
 
-        // 清理强退残留：只清理不是本次正在用的 .part。
         cleanStalePartials(in: directory, active: [])
 
         for asset in assets {
@@ -109,7 +110,7 @@ enum DeveloperImage {
             }
 
             var lastError: Error = DeveloperImageError.downloadFailed("未知错误")
-            for url in remoteURLs(for: asset) {
+            for url in remoteURLs(for: asset, path: remotePath) {
                 try checkCancelled(isCancelled)
                 let partial = target.appendingPathExtension("\(UUID().uuidString).part")
                 do {
@@ -135,7 +136,6 @@ enum DeveloperImage {
                     }
                     let data = try verify(partial, asset)
                     try checkCancelled(isCancelled)
-                    // 校验通过才发布：先删同名再改名，避免半截文件被当成缓存。
                     try? FileManager.default.removeItem(at: target)
                     try FileManager.default.moveItem(at: partial, to: target)
                     results[asset.name] = data
@@ -152,6 +152,22 @@ enum DeveloperImage {
         }
 
         if downloaded { report(PreparationProgress(stage: .checking, message: "校验完成")) }
+        return results
+    }
+
+    /// 读回传统镜像的两个文件。
+    static func readVerifiedAssets(
+        isCancelled: () -> Bool = { false },
+        report: @escaping @Sendable (PreparationProgress) -> Void = { _ in }
+    ) async throws -> (image: Data, trustcache: Data) {
+        let directory = try cacheDirectory()
+        let results = try await readVerified(
+            assets: assets,
+            remotePath: remotePath,
+            directory: directory,
+            isCancelled: isCancelled,
+            report: report
+        )
         guard let image = results["Image.dmg"], let trustcache = results["Image.dmg.trustcache"] else {
             throw DeveloperImageError.missingAsset
         }
@@ -172,10 +188,10 @@ enum DeveloperImage {
 
     // MARK: 下载
 
-    static func remoteURLs(for asset: Asset) -> [URL] {
+    static func remoteURLs(for asset: Asset, path: String) -> [URL] {
         [
-            "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/\(revision)/\(remotePath)/\(asset.name)",
-            "https://cdn.jsdelivr.net/gh/doronz88/DeveloperDiskImage@\(revision)/\(remotePath)/\(asset.name)"
+            "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/\(revision)/\(path)/\(asset.name)",
+            "https://cdn.jsdelivr.net/gh/doronz88/DeveloperDiskImage@\(revision)/\(path)/\(asset.name)"
         ].compactMap(URL.init(string:))
     }
 

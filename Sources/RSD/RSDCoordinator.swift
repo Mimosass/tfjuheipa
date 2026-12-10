@@ -168,7 +168,13 @@ actor RSDCoordinator {
             throw RSDError.imageFailed(error.localizedDescription)
         }
         guard DeveloperImage.supports(board: ids.board, chip: ids.chip) else {
-            throw RSDError.imageFailed("当前设备不在传统开发者镜像的支持列表中，需要兼容镜像资源")
+            let services = try await tunnel.listServices(refresh: true, timeout: 10)
+            guard services.contains(where: { $0.name == CryptexRemote.serviceName }) else {
+                throw RSDError.imageFailed("当前设备不在传统开发者镜像的支持列表中，且设备没有发布 Cryptex 服务")
+            }
+            log("传统镜像不支持当前设备，改走 Cryptex 路径")
+            try await ensureCryptexImage(tunnel: tunnel, log: log, report: report)
+            return
         }
         log("设备标识 board=\(ids.board) chip=\(ids.chip)")
 
@@ -213,6 +219,118 @@ actor RSDCoordinator {
             throw RSDError.imageFailed(error.localizedDescription)
         }
         log("开发者镜像已挂载")
+    }
+
+    /// Cryptex 路径：已安装检查 → 标识/随机数 → Apple 签名 → 下载资源 → 安装 → 复查。
+    private func ensureCryptexImage(
+        tunnel: RSDTunnel,
+        log: @escaping @Sendable (String) -> Void,
+        report: @escaping @Sendable (PreparationProgress) -> Void
+    ) async throws {
+        let client: Http2Client
+        do {
+            client = try await CryptexRemote.open(tunnel: tunnel)
+        } catch {
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
+
+        func uint64(_ value: XpcValue?) -> UInt64? {
+            switch value {
+            case .uint64(let number): return number.value
+            case .int64(let number): return number >= 0 ? UInt64(number) : nil
+            default: return nil
+            }
+        }
+
+        do {
+            if try await CryptexImage.isInstalled(client) {
+                log("Cryptex 开发者镜像已安装，刷新启动服务")
+                return
+            }
+
+            let identityValue = try await CryptexRemote.request(client, routine: "read-personalization-id", argv: [])
+            guard case .dictionary(let idPairs)? = identityValue,
+                  let chip = uint64(idPairs.first { $0.key == "img4_chip_chip" }?.value),
+                  let ecid = uint64(idPairs.first { $0.key == "img4_chip_ecid" }?.value) else {
+                throw RSDError.imageFailed("设备未返回有效的 Cryptex 标识")
+            }
+            var production = false
+            if let raw = idPairs.first(where: { $0.key == "img4_chip_cpro" })?.value {
+                switch raw {
+                case .bool(let flag): production = flag
+                case .int64(let number): production = number != 0
+                case .uint64(let number): production = number.value != 0
+                default: throw RSDError.imageFailed("设备未返回有效的 Cryptex 生产模式")
+                }
+            }
+
+            let nonceValue = try await CryptexRemote.request(
+                client,
+                routine: "get-nonce",
+                argv: [("nonce-domain-handle", .uint64(XpcUInt64(CryptexImage.Identity.nonceDomain)))]
+            )
+            guard case .dictionary(let noncePairs)? = nonceValue,
+                  case .data(let blob)? = noncePairs.first(where: { $0.key == "nonce" })?.value else {
+                throw RSDError.imageFailed("Cryptex 签名随机数格式无效")
+            }
+            let nonce = try CryptexImage.extractNonce(from: blob)
+
+            report(PreparationProgress(stage: .signing, message: "向 Apple 请求 Cryptex 镜像签名"))
+            let body = try CryptexImage.requestBody(.init(
+                chip: chip,
+                ecid: ecid,
+                productionMode: production,
+                nonce: nonce
+            ))
+            var request = URLRequest(url: DeveloperImageSigner.endpoint)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 20
+            request.setValue("text/xml; charset=\"utf-8\"", forHTTPHeaderField: "Content-Type")
+            request.setValue("InetURL/1.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.httpBody = body
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let ticket = try CryptexImage.parseTicket(
+                statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                body: String(decoding: data, as: UTF8.self)
+            )
+            log("Cryptex 签名已获取（\(ticket.count) 字节）")
+
+            let assets = try await CryptexImage.readVerifiedAssets(
+                isCancelled: { self.flag.isCancelled },
+                report: report
+            )
+
+            report(PreparationProgress(stage: .uploading, message: "安装 Cryptex 开发者镜像"))
+            try await CryptexRemote.install(
+                client,
+                properties: CryptexImage.installProperties,
+                transfers: [
+                    ("image", assets.image),
+                    ("trustcache", assets.trustcache),
+                    ("im4m", ticket),
+                    ("info", assets.info),
+                    ("volumehash", assets.volumehash)
+                ],
+                isCancelled: { self.flag.isCancelled },
+                progress: { completed, total, item in
+                    report(PreparationProgress(
+                        stage: .uploading,
+                        message: item.isEmpty ? "安装 Cryptex 开发者镜像" : item,
+                        completedBytes: Int64(completed),
+                        totalBytes: Int64(total)
+                    ))
+                }
+            )
+
+            guard try await CryptexImage.isInstalled(client) else {
+                throw CryptexError.installNotConfirmed
+            }
+            log("Cryptex 开发者镜像安装已确认")
+        } catch {
+            if let failure = error as? RSDError { throw failure }
+            throw RSDError.imageFailed(error.localizedDescription)
+        }
     }
 
     private func requestTicket(identifiers: ImageMounter.Identifiers, nonce: Data) async throws -> Data {
