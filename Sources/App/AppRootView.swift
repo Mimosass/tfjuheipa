@@ -49,10 +49,50 @@ struct AppRootView: View {
         }
         .preferredColorScheme(theme.preference.colorScheme)
         .tint(Palette.accent)
+        .sheet(isPresented: $showPairingImport) {
+            PairingImportSheet(
+                onFile: { url in
+                    relay.importPairing(file: url)
+                    showPairingImport = false
+                },
+                onPaste: {
+                    showPastePairing = true
+                },
+                onCancel: { showPairingImport = false }
+            )
+        }
+        .sheet(isPresented: $showPastePairing) {
+            PastePairingView(
+                onConfirm: { text in
+                    relay.importPairing(text: text)
+                    showPastePairing = false
+                },
+                onCancel: { showPastePairing = false }
+            )
+        }
+        .sheet(isPresented: $showSharePairing) {
+            if let path = sharePath {
+                ShareSheet(file: path)
+            }
+        }
         .task {
             // 账号只负责从本机缓存恢复展示；真实数据要等用户主动刷新。
             accounts.restore()
             await relay.bootstrap()
         }
+        .onReceive(NotificationCenter.default.publisher(for: TFRelayNotification.importPairingRequested)) { _ in
+            showPairingImport = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: TFRelayNotification.exportPairingRequested)) { note in
+            if let path = note.userInfo?["url"] as? String {
+                sharePath = path
+                showSharePairing = true
+            }
+        }
     }
+
+    @State private var showPairingImport = false
+    @State private var showPastePairing = false
+    @State private var showSharePairing = false
+    @State private var sharePath: String?
 }

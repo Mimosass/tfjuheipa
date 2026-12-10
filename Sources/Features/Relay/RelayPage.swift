@@ -137,6 +137,19 @@ struct RelayPage: View {
                                 relay.removePairing()
                             }
                         }
+
+                        SecondaryActionButton(
+                            title: "导入配对",
+                            systemImage: "square.and.arrow.down"
+                        ) {
+                            relay.startImportPairing()
+                        }
+                        SecondaryActionButton(
+                            title: "导出配对",
+                            systemImage: "square.and.arrow.up"
+                        ) {
+                            Task { await relay.exportPairing() }
+                        }
                     }
                 }
                 .animation(Motion.state, value: relay.pairing)
