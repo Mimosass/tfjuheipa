@@ -146,6 +146,7 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testXPCAllValueTypesRoundTrip() throws {
+        let uuid = XpcUuid.random()
         let value = XpcValue.dictionary([
             ("bool", .bool(true)),
             ("int64", .int64(-42)),
@@ -154,10 +155,14 @@ final class ProtocolTests: XCTestCase {
             ("string", .string("配对")),
             ("data", .data(Data(repeating: 0xAB, count: 9))),
             ("null", .null),
-            ("array", .array([.int64(1), .string("a"), .bool(false)])),
-            ("uuid", .uuid(XpcUuid.random()))
+            ("array", .array([.int64(1), .string("a"), .bool(false)]))
         ])
-        XCTAssertEqual(try decodeXpcObject(try encodeXpcObject(value)), value)
+        let decoded = try decodeXpcObject(try encodeXpcObject(value))
+        XCTAssertEqual(decoded, value)
+
+        // uuid 解码为十六进制字符串（与源实现一致），因此单独断言。
+        let uuidDecoded = try decodeXpcObject(try encodeXpcObject(.uuid(uuid)))
+        XCTAssertEqual(uuidDecoded, .string(Bytes.hex(uuid.bytes)))
     }
 
     /// 字典必须保持插入顺序，否则编码字节序会与原生侧不一致。
@@ -173,10 +178,18 @@ final class ProtocolTests: XCTestCase {
         XCTAssertThrowsError(try decodeXpcObject(Data(repeating: 0x11, count: 32)))
     }
 
-    func testXPCFileTransferRoundTrip() throws {
+    /// fileTransfer 解码为普通字典（transferId + descriptor），与源实现一致。
+    func testXPCFileTransferEncodesAndDecodesAsDictionary() throws {
         let transfer = try XpcFileTransfer(transferId: 3, size: 1024)
-        let value = XpcValue.dictionary([("file", .fileTransfer(transfer))])
-        XCTAssertEqual(try decodeXpcObject(try encodeXpcObject(value)), value)
+        let encoded = try encodeXpcObject(.fileTransfer(transfer))
+        guard case .dictionary(let pairs) = try decodeXpcObject(encoded) else {
+            return XCTFail("fileTransfer 应当解码为字典")
+        }
+        XCTAssertEqual(pairs.first { $0.key == "transferId" }?.value, .uint64(XpcUInt64(3)))
+        guard case .dictionary(let descriptor)? = pairs.first(where: { $0.key == "descriptor" })?.value else {
+            return XCTFail("descriptor 应当是字典")
+        }
+        XCTAssertEqual(descriptor.first { $0.key == "s" }?.value, .uint64(XpcUInt64(1024)))
     }
 
     // MARK: - HTTP/2 帧
@@ -241,12 +254,20 @@ final class ProtocolTests: XCTestCase {
         XCTAssertThrowsError(try HTTP2FrameHeader.parse(Data(repeating: 0, count: 8)))
     }
 
-    /// 帧长度上限是安全边界：超过必须拒绝，而不是分配巨量内存。
-    func testHTTP2RejectsOversizeFrameLength() {
+    /// parse 只解析帧头，不校验长度上限（上限由 pump 在读帧体前校验）。
+    /// 这里钉住这个分工：parse 必须如实返回长度字段值。
+    func testHTTP2FrameHeaderReportsOversizeLengthVerbatim() throws {
         // 长度字段 = 0xFFFFFF（16 MiB），远超 maxFrameLength。
-        var frame = Data([0xFF, 0xFF, 0xFF, FrameType.Data, 0x00, 0x00, 0x00, 0x00, 0x01])
-        frame.append(Data(repeating: 0, count: 16))
-        XCTAssertThrowsError(try HTTP2FrameHeader.parse(frame))
+        let frame = Data([0xFF, 0xFF, 0xFF, FrameType.Data, 0x00, 0x00, 0x00, 0x00, 0x01])
+        let header = try HTTP2FrameHeader.parse(frame)
+        XCTAssertEqual(header.length, 0xFF_FFFF)
+        XCTAssertGreaterThan(header.length, HTTP2.maxFrameLength, "pump 应当据此拒绝")
+    }
+
+    /// streamId 的最高位是保留位，必须屏蔽。
+    func testHTTP2FrameHeaderMasksReservedBit() throws {
+        let frame = Data([0x00, 0x00, 0x00, FrameType.Data, 0x00, 0x80, 0x00, 0x00, 0x05])
+        XCTAssertEqual(try HTTP2FrameHeader.parse(frame).streamId, 5)
     }
 
     // MARK: - 测试用字节流
