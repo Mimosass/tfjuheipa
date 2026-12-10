@@ -100,7 +100,9 @@ final class LoginLoopbackServerTests: XCTestCase {
         func pump() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
                 if let data, !data.isEmpty { buffer.append(data) }
-                if isComplete || error != nil || buffer.count > 8 * 1024 * 1024 {
+                // 服务用 Connection: close，读到完整头或对端关闭即结束。
+                let hasHeader = buffer.range(of: Data("\r\n\r\n".utf8)) != nil
+                if isComplete || error != nil || hasHeader || buffer.count > 8 * 1024 * 1024 {
                     done.signal()
                 } else {
                     pump()
@@ -112,12 +114,14 @@ final class LoginLoopbackServerTests: XCTestCase {
             throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "响应超时"])
         }
 
-        let text = String(decoding: buffer, as: UTF8.self)
-        guard let headerEnd = text.range(of: "\r\n\r\n") else {
-            throw NSError(domain: "test", code: 2, userInfo: [NSLocalizedDescriptionKey: "响应不完整"])
+        // 按字节定位头部结束位置，避免 String.Index 与 Data 索引互相换算出错。
+        guard let terminator = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            throw NSError(domain: "test", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "响应不完整（收到 \(buffer.count) 字节）"
+            ])
         }
-        let head = String(text[text.startIndex ..< headerEnd.lowerBound])
-        let body = buffer.subdata(in: buffer.count - (buffer.count - text.distance(from: text.startIndex, to: headerEnd.upperBound)) ..< buffer.count)
+        let head = String(decoding: buffer.subdata(in: 0 ..< terminator.lowerBound), as: UTF8.self)
+        let body = buffer.subdata(in: terminator.upperBound ..< buffer.count)
 
         var lines = head.components(separatedBy: "\r\n")
         let statusLine = lines.removeFirst()
