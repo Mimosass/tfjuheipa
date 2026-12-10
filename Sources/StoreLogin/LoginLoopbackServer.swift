@@ -93,15 +93,21 @@ final class LoginLoopbackServer: @unchecked Sendable {
         connections[key] = connection
         lock.unlock()
 
+        // 必须等连接进入 .ready 才开始读：iOS 上过早调用 receive 不会收到数据，
+        // 表现为请求被丢弃、客户端拿到 0 字节。
         connection.stateUpdateHandler = { [weak self] state in
-            if case .cancelled = state {
+            switch state {
+            case .ready:
+                self?.receiveRequest(connection)
+            case .cancelled, .failed:
                 self?.lock.lock()
                 self?.connections.removeValue(forKey: key)
                 self?.lock.unlock()
+            default:
+                break
             }
         }
         connection.start(queue: queue)
-        receiveRequest(connection)
     }
 
     /// 读满一个 HTTP 请求头（以空行结束）。请求体我们不需要。
