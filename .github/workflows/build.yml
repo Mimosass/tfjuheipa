@@ -52,6 +52,13 @@ jobs:
           chmod +x scripts/build-ipa.sh
           ./scripts/build-ipa.sh "$CONFIGURATION"
 
+      # 目标要求「每阶段核验产物」：抽查三项不够，这里做 27 项深度核验，
+      # 包括液态玻璃符号确实在二进制里、登录资源齐全、包内无占位文件。
+      - name: Verify IPA contents
+        run: |
+          chmod +x scripts/verify-ipa.sh
+          ./scripts/verify-ipa.sh
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
@@ -105,3 +112,10 @@ jobs:
         run: |
           chmod +x scripts/test.sh
           ./scripts/test.sh
+
+      # 登录回环服务：单元测试里套接字用例在模拟器上不稳定，
+      # 改为编译真实源文件在 macOS 真实 Network 栈上自检。
+      - name: Verify login loopback server
+        run: |
+          chmod +x scripts/verify-loopback.sh
+          ./scripts/verify-loopback.sh
