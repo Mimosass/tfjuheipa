@@ -130,9 +130,25 @@ final class RSDConfigAndImageTests: XCTestCase {
         XCTAssertGreaterThan(image!.size, 10_000_000, "镜像本体是大文件")
     }
 
-    func testSupportedDevicesNotEmpty() {
+    /// 清单以 "board:chip" 键记录支持组合，格式必须统一且可被 supports() 消费。
+    func testSupportedDevicesUseBoardChipFormat() {
         XCTAssertFalse(DeveloperImage.supportedDevices.isEmpty)
-        XCTAssertTrue(DeveloperImage.supportedDevices.contains("iPhone17,2"))
+        for entry in DeveloperImage.supportedDevices {
+            let parts = entry.split(separator: ":")
+            XCTAssertEqual(parts.count, 2, "条目应为 board:chip，实际 \(entry)")
+            XCTAssertTrue(parts.allSatisfy { Int($0) != nil }, "两段都应是十进制整数：\(entry)")
+        }
+    }
+
+    /// 清单里的每一项都必须能被 supports() 识别，两处数据不能各说各话。
+    func testEveryManifestEntryIsAcceptedBySupports() {
+        for entry in DeveloperImage.supportedDevices {
+            let parts = entry.split(separator: ":")
+            guard parts.count == 2, let board = Int(parts[0]), let chip = Int(parts[1]) else {
+                return XCTFail("条目格式非法：\(entry)")
+            }
+            XCTAssertTrue(DeveloperImage.supports(board: board, chip: chip), "\(entry) 应被支持")
+        }
     }
 
     /// remoteURLs 必须给出两个可解析的备用地址，且指向固定 revision。
@@ -264,10 +280,17 @@ final class RSDConfigAndImageTests: XCTestCase {
         }
     }
 
-    func testCacheDirectoryIsUnderApplicationSupport() throws {
+    /// 缓存目录按 build 分层，避免不同构建号的镜像互相覆盖。
+    func testCacheDirectoryIsScopedByBuild() throws {
         let directory = try DeveloperImage.cacheDirectory()
-        XCTAssertTrue(directory.path.contains("TFRelay") || directory.path.contains("tfrelay"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path), "目录应当已创建")
+        XCTAssertEqual(directory.lastPathComponent, DeveloperImage.build, "末级目录必须是 build 号")
+        XCTAssertTrue(
+            directory.path.contains("developer-image"),
+            "应位于 developer-image 目录下，实际 \(directory.path)"
+        )
+        // 重复调用必须返回同一路径（不能每次生成新目录）。
+        XCTAssertEqual(try DeveloperImage.cacheDirectory(), directory)
     }
 
     // MARK: - 错误文案
