@@ -1,0 +1,72 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XCODE_APP: /Applications/Xcode_27.2.app
+  CONFIGURATION: Release
+
+jobs:
+  build:
+    name: Build unsigned IPA (iOS 27 SDK)
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        run: |
+          set -euo pipefail
+          if [ -d "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E "iphoneos(26|27)" || true
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Fetch runtime assets
+        run: |
+          chmod +x scripts/fetch-assets.sh
+          ./scripts/fetch-assets.sh
+
+      - name: Build unsigned IPA
+        run: |
+          chmod +x scripts/build-ipa.sh
+          ./scripts/build-ipa.sh "$CONFIGURATION"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TFRelay-unsigned-ipa
+          path: |
+            dist/TFRelay.ipa
+            dist/TFRelay.ipa.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/TFRelay.ipa dist/TFRelay.ipa.sha256 \
+            --title "TFRelay ${GITHUB_REF_NAME}" \
+            --notes "未签名 IPA（iOS 27 SDK 构建）。侧载后用 SideStore/AltStore 自签安装。"
