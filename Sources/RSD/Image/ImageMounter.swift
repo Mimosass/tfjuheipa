@@ -129,6 +129,12 @@ enum ImageMounter {
             throw ImageMounterError.handshakeMismatch
         }
         // 源实现遇到 SSL 握手会直接拒绝：本实现不提供 TLS，必须明确失败而不是继续。
+        //
+        // 依据（src/rsd/developerImage/upload.ts）：源项目同样不提供 TLS，它把
+        // EnableServiceSSL 视为「握手不匹配」直接抛错——即设备要求 TLS 时，
+        // 这条通道走不通是**已知且符合源实现的行为**，不是移植缺陷。
+        // 判定方式与源项目等价：源用正则匹配 <key>EnableServiceSSL</key>\s*<true\s*/>，
+        // 这里用 ImagePlist.hasTrue，语义相同。
         if ImagePlist.hasTrue(checkin, key: "EnableServiceSSL") || ImagePlist.hasTrue(started, key: "EnableServiceSSL") {
             throw ImageMounterError.serviceRequiresTLS
         }
