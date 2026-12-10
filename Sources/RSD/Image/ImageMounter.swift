@@ -60,10 +60,14 @@ enum ImageMounter {
         // 响应形如 <key>PersonalizationIdentifiers</key><dict>…
         func integer(_ key: String) -> Int? {
             guard let regex = try? NSRegularExpression(pattern: "<key>\(key)</key>\\s*<integer>([0-9]+)</integer>"),
-                  let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
-                  match.numberOfRanges > 1,
-                  let range = Range(match.range(at: 1), in: xml) else { return nil }
-            return Int(xml[range])
+                  let match = regex.firstMatch(in: xml, range: NSRange(location: 0, length: xml.utf16.count)),
+                  match.numberOfRanges > 1 else { return nil }
+            let r = match.range(at: 1)
+            guard r.location != NSNotFound, r.location >= 0, r.length >= 0,
+                  r.location + r.length <= xml.utf16.count else { return nil }
+            let start = xml.utf16.index(xml.utf16.startIndex, offsetBy: r.location)
+            let end = xml.utf16.index(start, offsetBy: r.length)
+            return String(xml.utf16[start ..< end]).flatMap(Int.init)
         }
         guard let board = integer("BoardId"), let chip = integer("ChipID") else {
             throw ImageMounterError.missingIdentifiers
@@ -81,12 +85,19 @@ enum ImageMounter {
             ("PersonalizedImageType", .string("DeveloperDiskImage"))
         ]))
         guard let regex = try? NSRegularExpression(pattern: "<key>PersonalizationNonce</key>\\s*<data>([\\s\\S]*?)</data>"),
-              let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
-              match.numberOfRanges > 1,
-              let range = Range(match.range(at: 1), in: xml) else {
+              let match = regex.firstMatch(in: xml, range: NSRange(location: 0, length: xml.utf16.count)),
+              match.numberOfRanges > 1 else {
             throw ImageMounterError.missingNonce
         }
-        let base64 = xml[range].filter { !$0.isWhitespace }
+        let r = match.range(at: 1)
+        guard r.location != NSNotFound, r.location >= 0, r.length >= 0,
+              r.location + r.length <= xml.utf16.count else {
+            throw ImageMounterError.missingNonce
+        }
+        let s = xml.utf16.index(xml.utf16.startIndex, offsetBy: r.location)
+        let e = xml.utf16.index(s, offsetBy: r.length)
+        let captured = String(xml.utf16[s ..< e]) ?? ""
+        let base64 = captured.filter { !$0.isWhitespace }
         guard let data = Data(base64Encoded: base64), !data.isEmpty, data.count <= 128 else {
             throw ImageMounterError.missingNonce
         }

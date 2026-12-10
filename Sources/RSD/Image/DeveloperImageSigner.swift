@@ -90,12 +90,22 @@ enum DeveloperImageSigner {
         return ticket
     }
 
+    /// 按 utf16 偏移取子串；越界返回 nil 而不是崩溃。
+    private static func safeSubstring(_ text: String, _ range: NSRange) -> String? {
+        let total = text.utf16.count
+        guard range.location != NSNotFound,
+              range.location >= 0, range.length >= 0,
+              range.location + range.length <= total else { return nil }
+        let start = text.utf16.index(text.utf16.startIndex, offsetBy: range.location)
+        let end = text.utf16.index(start, offsetBy: range.length)
+        return String(text.utf16[start ..< end])
+    }
+
     private static func firstMatch(_ text: String, pattern: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              match.numberOfRanges > 1,
-              let range = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[range])
+              let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)),
+              match.numberOfRanges > 1 else { return nil }
+        return safeSubstring(text, match.range(at: 1))
     }
 }
 
@@ -162,14 +172,24 @@ enum ImagePlist {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 
+    /// 按 utf16 偏移取子串；越界返回 nil 而不是崩溃。
+    private static func safeSubstring(_ text: String, _ range: NSRange) -> String? {
+        let total = text.utf16.count
+        guard range.location != NSNotFound,
+              range.location >= 0, range.length >= 0,
+              range.location + range.length <= total else { return nil }
+        let start = text.utf16.index(text.utf16.startIndex, offsetBy: range.location)
+        let end = text.utf16.index(start, offsetBy: range.length)
+        return String(text.utf16[start ..< end])
+    }
+
     /// 只取内部固定协议键；不接收用户输入。
     static func string(_ xml: String, key: String) -> String? {
         let pattern = "<key>\(key)</key>\\s*<string>([^<]*)</string>"
         guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
-              match.numberOfRanges > 1,
-              let range = Range(match.range(at: 1), in: xml) else { return nil }
-        return String(xml[range])
+              let match = regex.firstMatch(in: xml, range: NSRange(location: 0, length: xml.utf16.count)),
+              match.numberOfRanges > 1 else { return nil }
+        return safeSubstring(xml, match.range(at: 1))
     }
 
     static func hasTrue(_ xml: String, key: String) -> Bool {
