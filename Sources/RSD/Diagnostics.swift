@@ -115,7 +115,12 @@ extension RSDCoordinator {
         } catch {
             let message = error.localizedDescription
             let layer = message.contains("TLS") ? "tls" : "services"
-            steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: layer == "tls" ? .failed : .skipped, detail: layer == "tls" ? message : "未执行"))
+            // TLS 失败时把当前 identity 取值一并写进 detail：这是排查
+            // unknown_psk_identity(115) 时的关键信息，用户回传自检结果即可定位。
+            let detail = layer == "tls"
+                ? "\(message)（identity：\(RSDPSKIdentity.description)）"
+                : "未执行"
+            steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: layer == "tls" ? .failed : .skipped, detail: detail))
             steps.append(DiagnosticStep("services", "设备服务表", state: .failed, detail: message))
             await tunnel.close()
             return steps

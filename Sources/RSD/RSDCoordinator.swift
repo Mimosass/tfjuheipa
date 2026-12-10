@@ -447,8 +447,19 @@ actor RSDCoordinator {
 /// 当前取空标签：CoreDevice 的隧道实现只用 pair-verify 共享密钥做外部 PSK，
 /// identity 不参与认证。真机握手若返回 `unknown_psk_identity(115)`，说明取值不对，
 /// 这里是最先要调整的位置。
+/// 隧道外部 PSK 的 identity 标签。
+///
+/// 取值依据：源项目 `src/rsd/device.ts` 只向原生 VPN 模块传
+/// `host / port / preSharedKey`，**不传 identity**——说明该标签由
+/// Scripting 原生层内部决定，TS 侧无从得知。这里沿用空标签，
+/// 若设备侧不接受，自检会在 `tls` 层停下并给出 alert 名字。
 enum RSDPSKIdentity {
     static let value = Data()
+
+    /// 供诊断输出用：让真机回传时能直接看出当前用的什么标签。
+    static var description: String {
+        value.isEmpty ? "空标签（0 字节）" : "\(value.count) 字节"
+    }
 }
 
 // MARK: - 错误
