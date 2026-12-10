@@ -26,9 +26,25 @@
 
 ## 1b. Cryptex 兼容路径
 
-iOS 27+ 且传统镜像不支持某些设备时需要 cryptexd 路径。源实现有 4 个文件
-（`cryptex*.ts`，约 210 行）。本仓库**未移植**，触发条件是「设备不在支持表内」，
-此时会明确报「需要兼容镜像资源」。
+已实现（`Sources/RSD/Image/CryptexImage.swift`）：独立清单（4 份资源，摘要/长度）、
+身份常量（chip/productClass/type/subType/nonceDomain/version）、TSS 请求体构造、
+票据判定（优先 `Cryptex1,Ticket`，回退 `ApImg4Ticket`）、nonce blob 的段提取。
+
+未实现：四个 cryptexd 例程，都走 HTTP/2 + XPC + 文件传输流：
+
+| 例程 | 请求 | 说明 |
+| --- | --- | --- |
+| `copy-installed` | `encodeXpcMessage(0x10101, 1, {routine, argv})`，stream 1 | 返回 `remote-cryptex-array`，检查 `com.apple.MobileAsset.DDI` |
+| `read-personalization-id` | 同上 | 取 `img4_chip_chip` / `img4_chip_ecid` / `img4_chip_cpro` |
+| `get-nonce` | `argv.nonce-domain-handle = UInt64(4)` | 返回 `nonce` blob |
+| `install` | 同上 + 5 条文件传输流（stream 5,7,9,11,13） | 每流先 `0x100001` 头，再发文件字节，`finishStream` |
+
+连接顺序（与源实现一致）：`sendSettings` → `sendWindowUpdate(1048576-65535, 0)` →
+`openStream(1)` → `0x1` → `openStream(3)` → `0x201@1` → `0x400001@3` → `waitForSettings`。
+
+安装参数：`auth=0, client-version=3, image-type-index=10, nonce-persistence=1, persistence=2`
+加 `cryptex1-properties`（UseProductClass/MountedCryptex=false/SubType/NonceDomain/Version/PreauthVersion）；
+文件顺序 `image, trustcache, im4m(ticket), info, volumehash`。
 
 ## 2. 真机校准项
 
