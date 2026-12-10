@@ -15,10 +15,12 @@ struct PairingRecord: Codable, Sendable {
     var altIrk: Data
     /// 本机作为主机的 alt IRK（16 字节）。
     var hostAltIRK: Data?
+    /// 设备的 remote pairing UDID（仅用于展示与日志，不参与认证）。
+    var deviceUDID: String
     var pairedAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case deviceName, identifier, privateKey, publicKey, altIrk, hostAltIRK, pairedAt
+        case deviceName, identifier, privateKey, publicKey, altIrk, hostAltIRK, deviceUDID, pairedAt
     }
 
     func encode() throws -> Data {

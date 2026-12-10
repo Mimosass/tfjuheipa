@@ -51,6 +51,22 @@ import Foundation
 //   `decodeXpcMessage` 的 `null` 返回   → 返回 `nil`（补包调用方继续收包）
 //   `body: undefined`                   → `body: XpcValue?` 的 `nil`
 //
+// ## 解码映射
+//
+//   tag              Swift 分支                              源实现返回
+//   Null             .null                                   null
+//   Bool             .bool                                   boolean
+//   Int64            .int64                                  number（超出安全整数变 bigint）
+//   UInt64           .uint64                                 number / bigint
+//   Double           .double                                 裸 number
+//   Date             .int64(纳秒 / 1_000_000)                Number(value / 1000000n)
+//   Data             .data                                   字节容器
+//   String           .string                                 string
+//   Uuid             .string(十六进制)                        toHex(bytes)
+//   Array            .array                                  XpcValue[]
+//   Dict             .dictionary（保序）                      普通对象
+//   FileTransfer     .dictionary([transferId, descriptor])   普通对象
+//
 // ## 保守处理（源实现没有、这里显式加上的保护）
 //
 // 1. 递归深度上限 `XPC.maxDepth = 64`：源实现无上限，靠 JS 引擎栈溢出抛错；
@@ -61,8 +77,9 @@ import Foundation
 // 4. 编码端要求 UUID 恰好 16 字节、各长度字段能装进 u32；源实现会静默截断，
 //    产出对端无法解析的消息。
 // 5. 解码 UInt64 保留 `.uint64`、Double 保留 `.double`：源实现把它们降级成
-//    裸 number，重新编码时会变成 Int64 标签（字节不再相等）；这里保留标签，
-//    保证 decode → encode 逐字节往返（见下方「解码映射」）。
+//    裸 number，重新编码时会变成 Int64 标签（字节不再相等，实测 `big` 会变成
+//    空字典、`1.5` 会变成 Int64 的 1）；这里保留标签，保证 decode → encode
+//    逐字节往返（见上方「解码映射」）。
 // 6. Date 解码成 `.int64(纳秒 / 1_000_000)`：与源实现 `Number(value / 1000000n)`
 //    一致（`XpcValue` 联合体里没有 Date 分支，源实现也没有 Date 编码分支）。
 // 7. Uuid 解码成十六进制字符串：与源实现 `toHex(bytes)` 一致；只有编码路径
@@ -70,7 +87,8 @@ import Foundation
 // 8. FileTransfer 解码成 `{transferId, descriptor}` 字典，顺序为 transferId 先：
 //    与源实现返回的对象字面量形状一致，重编码时走字典分支（源实现同样如此）。
 // 9. 字典保留线序（`[(String, XpcValue)]`）：源实现的普通对象对「整数样」键
-//    会按数值重排，那属于 JS 语义副作用，不应当复制到线格式里。
+//    会按数值重排，那属于 JS 语义副作用，不应当复制到线格式里
+//    （实测 TS 对 {"2","1","x"} 编码成 1,2,x；本实现保持 2,1,x）。
 // 10. 不校验对象版本号 5：源实现只校验魔数，这里保持。
 // 11. 编码不做 4 MiB 上限：源实现只在解码侧校验 4 MiB，这里保持。
 // 12. `XpcUInt64` 用 `UInt64` 承载：XPC 线格式里 UInt64 只有 8 字节，源实现的
@@ -192,7 +210,7 @@ struct XpcUuid: Equatable {
 /// XPC 对象树。
 ///
 /// 对应源文件 `XpcValue` 联合体：`null | boolean | number | XpcUInt64 |
-/// XpcFileTransfer | XpcDouble | XpcUuid | string | Uint8Array | XpcValue[] | 字典`。
+/// XpcFileTransfer | XpcDouble | XpcUuid | string | 字节容器 | XpcValue[] | 字典`。
 /// 由于 Swift 里 Int64 与 UInt64 / Double 是不同类型，这里拆成独立分支
 /// （源实现的裸 `number` 分支在编码时等价于 `.int64`）。
 /// 字典用有序数组承载键值对，保证编码后的字节序与插入顺序一致。
@@ -461,9 +479,8 @@ private enum XPCEncoder {
 /// 解码完整对象体（源 `decodeXpcObject`）。只校验魔数，不校验版本。
 func decodeXpcObject(_ bytes: Data) throws -> XpcValue {
     guard bytes.count >= 8 else { throw XPCError.objectTooShort }
-    guard (try? Bytes.readU32LE(bytes, 0)) == XPC.objectMagic else {
-        throw XPCError.badObjectMagic
-    }
+    let magic = try Bytes.readU32LE(bytes, 0)
+    guard magic == XPC.objectMagic else { throw XPCError.badObjectMagic }
     var cursor = XPCCursor(bytes: bytes, offset: 8)
     return try XPCDecoder.decodeValue(&cursor, depth: 0)
 }
@@ -472,13 +489,12 @@ func decodeXpcObject(_ bytes: Data) throws -> XpcValue {
 /// 返回值里的 `consumed` 是这条消息占用的总字节数（含外壳）。
 func decodeXpcMessage(_ bytes: Data) throws -> (message: XpcMessage, consumed: Int)? {
     guard bytes.count >= XPC.messageHeaderLength else { return nil }
-    guard (try? Bytes.readU32LE(bytes, 0)) == XPC.messageMagic else {
-        throw XPCError.badMessageMagic
-    }
+    let magic = try Bytes.readU32LE(bytes, 0)
+    guard magic == XPC.messageMagic else { throw XPCError.badMessageMagic }
 
     let flags = try Bytes.readU32LE(bytes, 4)
-    let rawBodyLength = (try? Bytes.readU64LE(bytes, 8)) ?? .max
-    let rawMessageId = (try? Bytes.readU64LE(bytes, 16)) ?? .max
+    let rawBodyLength = try Bytes.readU64LE(bytes, 8)
+    let rawMessageId = try Bytes.readU64LE(bytes, 16)
 
     // u64 先按 4 MiB 限制收敛，等价于源实现的「安全整数 + 非负 + 上限」三查。
     guard rawBodyLength <= UInt64(XPC.maxBodyLength) else { throw XPCError.bodyLengthInvalid }

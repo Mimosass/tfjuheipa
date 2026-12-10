@@ -96,6 +96,13 @@ final class TCPByteStream: ByteStream, @unchecked Sendable {
     private var closed = false
     private var failure: Error?
 
+    /// 把已建立的连接（例如设备主动连进来的配对连接）包装成字节流。
+    static func wrap(_ connection: NWConnection, queue: DispatchQueue) -> TCPByteStream {
+        let stream = TCPByteStream(connection: connection, queue: queue)
+        stream.beginReceiving()
+        return stream
+    }
+
     private init(connection: NWConnection, queue: DispatchQueue) {
         self.connection = connection
         self.queue = queue
