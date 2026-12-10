@@ -12,16 +12,10 @@ fi
 
 xcodegen generate
 
-# 取第一个可用的 iPhone 模拟器 UUID；没有则取第一个可用模拟器。
+# 取第一个可用的 iOS 模拟器 UUID。用正则提取，避免把设备名当 UUID。
 SIM_UUID="$(xcrun simctl list devices available \
-  | awk '/iPhone/{print $1; exit}' \
-  | sed 's/(.*//')"
-
-if [ -z "$SIM_UUID" ]; then
-  SIM_UUID="$(xcrun simctl list devices available \
-    | awk 'NR>2 && $1 != "" {print $1; exit}' \
-    | sed 's/(.*//')"
-fi
+  | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}' \
+  | head -1)"
 
 if [ -z "$SIM_UUID" ]; then
   echo "没有可用的 iOS 模拟器，跳过单元测试" >&2
