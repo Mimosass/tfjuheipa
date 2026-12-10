@@ -432,21 +432,10 @@ actor RSDCoordinator {
         }
     }
 
-    // MARK: 版本
-
-    func queryClientVersion() async throws -> ClientVersion {
-        throw RSDError.notWired("TestFlight 版本查询")
-    }
 }
 
 // MARK: - 常量
 
-/// 隧道 TLS 的外部 PSK identity。
-///
-/// 这是双方约定的标签（不是密钥本身），必须与设备侧实现一致。
-/// 当前取空标签：CoreDevice 的隧道实现只用 pair-verify 共享密钥做外部 PSK，
-/// identity 不参与认证。真机握手若返回 `unknown_psk_identity(115)`，说明取值不对，
-/// 这里是最先要调整的位置。
 /// 隧道外部 PSK 的 identity 标签。
 ///
 /// 取值依据：源项目 `src/rsd/device.ts` 只向原生 VPN 模块传
@@ -466,6 +455,9 @@ enum RSDPSKIdentity {
 
 enum RSDError: LocalizedError, Equatable {
     /// 协议实现尚未接入时的明确失败，不伪装成功。
+    ///
+    /// 当前无调用点：保留这条分支是为了让「新增未接通能力」时不必先造一个
+    /// 错误类型——直接用它就能如实报错，不会误把半成品当成可用。
     case notWired(String)
     case noPairing
     case pairingFailed(String)
