@@ -32,8 +32,19 @@ struct RelayClient {
     /// 拉取账号的总预算（秒）。
     var syncTimeout: TimeInterval = 70
 
+    /// 是否在测试宿主里被构造（用默认 session 时）。
+    ///
+    /// 单元测试用真实 App 作 TEST_HOST，App 的视图 `.task` 会真实执行并
+    /// 通过默认 session 发请求。守卫写在 transport 层而不是视图层：
+    /// 任何路径只要走到真实网络就立即失败，不会挂到超时
+    /// （CI 曾因请求 http://tfrelay.local/... 挂 13 分钟、job 被取消）。
+    private let blocksLiveNetwork: Bool
+
     init(session: URLSession = .shared) {
         self.session = session
+        // 显式注入 session（测试里的 StubProtocol）不受影响。
+        self.blocksLiveNetwork = (session === URLSession.shared)
+            && ProcessInfo.processInfo.isRunningUnitTests
     }
 
     // MARK: 控制接口
@@ -145,6 +156,10 @@ struct RelayClient {
         signal: CancellationHandle?
     ) async throws -> Any {
         guard !(signal?.isCancelled ?? false) else { throw RelayServiceError.cancelled }
+        // 测试宿主里用默认 session 发真实请求 = 挂到超时。直接拒绝。
+        guard !blocksLiveNetwork else {
+            throw RelayServiceError.invalidResponse("单元测试中禁止真实网络请求")
+        }
         guard let url = URL(string: path, relativeTo: root) else {
             throw RelayServiceError.invalidResponse("中转地址无效")
         }

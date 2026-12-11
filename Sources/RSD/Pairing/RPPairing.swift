@@ -18,13 +18,16 @@ private let clientEncryptInfo = Data("ClientEncrypt-main".utf8)
 private let serverEncryptInfo = Data("ServerEncrypt-main".utf8)
 
 private func pairVerifyNonce(_ step: Int) -> Data {
-    var nonce = Data(repeating: 0, count: 4)
-    nonce.append(Data("PV-Msg0\(step)".utf8))
-    return nonce
+    RPPairingNonce.pairVerifyNonce(step)
 }
 
+/// 加密请求的序列号 nonce：12 字节，前 8 字节是 u64le 序列号，后 4 字节补零。
+///
+/// 必须是 12 字节：ChaCha20-Poly1305 的 nonce 长度固定为 12。
+/// 源实现 rppairing.ts 是 `new Uint8Array(12)` 再 `set(u64le(sequence), 0)`，
+/// 本实现此前只返回 8 字节的 u64le，导致启动时抛「随机数长度无效」。
 private func streamNonce(_ sequence: UInt64) -> Data {
-    Bytes.u64le(sequence)
+    RPPairingNonce.streamNonce(sequence)
 }
 
 /// 设备在 pair-verify 里拒绝了主机凭据。
@@ -463,5 +466,37 @@ enum RPPairingError: LocalizedError {
         case .invalidTunnelPort: return "设备返回了无效的隧道端口"
         case .missingEncryptedResponse: return "设备未返回加密响应"
         }
+    }
+}
+// MARK: - 测试入口
+//
+// nonce 构造函数是 private 的，但长度必须回归测试（真机曾因 8 字节 nonce
+// 抛「随机数长度无效」）。这里只暴露构造结果，不暴露内部状态。
+enum RPPairingTestHooks {
+    // 必须用完整限定名调用文件作用域的 private 函数。
+    // 此前写成 `streamNonce(sequence)` 会在 enum 内部解析到自己，
+    // 造成无限递归——测试一启动就栈溢出，CI 上表现为整个 job 挂死
+    // （连续 9 次被 cancelled，此前一直误判为 runner 中断）。
+    static func streamNonce(_ sequence: UInt64) -> Data {
+        RPPairingNonce.streamNonce(sequence)
+    }
+
+    static func pairVerifyNonce(_ step: Int) -> Data {
+        RPPairingNonce.pairVerifyNonce(step)
+    }
+}
+
+/// nonce 构造的具名命名空间，供测试钩子显式引用，避免与自身方法名冲突。
+private enum RPPairingNonce {
+    static func streamNonce(_ sequence: UInt64) -> Data {
+        var nonce = Data(repeating: 0, count: 12)
+        nonce.replaceSubrange(0 ..< 8, with: Bytes.u64le(sequence))
+        return nonce
+    }
+
+    static func pairVerifyNonce(_ step: Int) -> Data {
+        var nonce = Data(repeating: 0, count: 4)
+        nonce.append(Data("PV-Msg0\(step)".utf8))
+        return nonce
     }
 }

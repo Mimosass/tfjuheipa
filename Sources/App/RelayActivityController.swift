@@ -24,9 +24,13 @@ final class RelayActivityController {
 
     // MARK: 创建
 
-    /// 开始一次任务活动。不可用时静默跳过——任务本身不依赖岛上显示。
+    /// 上岛失败的原因（供界面写入运行日志，否则用户看不到）。
+    private(set) var lastFailure: String?
+
+    /// 开始一次任务活动。失败不阻断任务，但原因必须对用户可见。
     func begin(goal: String, stage: RelayActivityAttributes.Stage, message: String) {
         guard Self.isEnabled else {
+            lastFailure = "系统未开启实时活动（设置 → 本 App → 实时活动）"
             logger.notice("实时活动未启用，跳过上岛")
             return
         }
@@ -41,9 +45,11 @@ final class RelayActivityController {
                 attributes: attributes,
                 content: ActivityContent(state: state, staleDate: nil)
             )
+            lastFailure = nil
             logger.notice("实时活动已创建：\(goal, privacy: .public)")
         } catch {
-            // 创建失败不影响主流程，只记日志。
+            // 创建失败不影响主流程，但原因要留给界面显示。
+            lastFailure = "上岛失败：\(error.localizedDescription)"
             logger.error("实时活动创建失败：\(error.localizedDescription, privacy: .public)")
             activity = nil
         }
