@@ -125,13 +125,20 @@ final class RelayActivityTests: XCTestCase {
             Set([.checking, .downloading, .signing, .uploading, .mounting, .launching, .done]),
             "映射表不能漏阶段或多出未知阶段"
         )
-        for (progress, activity) in mapping {
+        // 除 checking → connecting（语义更准）外，其余阶段保持同名，
+        // 便于日志与岛上文案对照。
+        for (progress, activity) in mapping where progress != .checking {
             XCTAssertEqual(
                 activity.rawValue,
                 progress.rawValue,
                 "\(progress) 应映射到同名阶段"
             )
         }
+        XCTAssertEqual(
+            mapping[.checking],
+            .connecting,
+            "checking 的语义是建立连接，岛上应显示 connecting"
+        )
     }
 
     /// 镜像准备各阶段必须能表达下载进度（岛上要显示百分比）。
