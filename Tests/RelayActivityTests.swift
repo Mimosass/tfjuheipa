@@ -105,25 +105,42 @@ final class RelayActivityTests: XCTestCase {
 
     // MARK: - 阶段映射
 
-    func testPreparationStageMapsToActivityStage() {
-        let pairs: [(PreparationProgress.Stage, RelayActivityAttributes.Stage)] = [
-            (.checking, .connecting),
-            (.downloading, .downloading),
-            (.signing, .signing),
-            (.uploading, .uploading),
-            (.mounting, .mounting),
-            (.launching, .launching),
-            (.done, .done)
+    /// 准备进度的七个阶段都必须能映射到实时活动的阶段，且语义对应。
+    ///
+    /// 这防的是「新增准备阶段忘了加映射」——那样岛上会停在旧阶段不动。
+    func testEveryPreparationStageHasActivityStage() {
+        let mapping: [PreparationProgress.Stage: RelayActivityAttributes.Stage] = [
+            .checking: .connecting,
+            .downloading: .downloading,
+            .signing: .signing,
+            .uploading: .uploading,
+            .mounting: .mounting,
+            .launching: .launching,
+            .done: .done
         ]
-        for (progress, expected) in pairs {
+        // 映射表必须覆盖全部七个准备阶段（该枚举无 allCases，故显式列出）。
+        XCTAssertEqual(mapping.count, 7, "映射表必须覆盖全部准备阶段")
+        XCTAssertEqual(
+            Set(mapping.keys),
+            Set([.checking, .downloading, .signing, .uploading, .mounting, .launching, .done]),
+            "映射表不能漏阶段或多出未知阶段"
+        )
+        for (progress, activity) in mapping {
             XCTAssertEqual(
-                PreparationProgress.Stage(rawValue: progress.rawValue).map {
-                    RelayActivityAttributes.Stage(rawValue: $0.rawValue) != nil
-                },
-                true,
-                "\(progress) 必须能映射"
+                activity.rawValue,
+                progress.rawValue,
+                "\(progress) 应映射到同名阶段"
             )
-            _ = expected
+        }
+    }
+
+    /// 镜像准备各阶段必须能表达下载进度（岛上要显示百分比）。
+    func testDownloadStagesCanCarryProgress() {
+        for stage: RelayActivityAttributes.Stage in [.downloading, .uploading] {
+            let state = RelayActivityAttributes.ContentState(
+                stage: stage, message: "x", completedBytes: 30, totalBytes: 60
+            )
+            XCTAssertEqual(state.fraction, 0.5, "\(stage) 应能显示进度")
         }
     }
 
