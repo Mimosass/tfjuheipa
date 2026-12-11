@@ -16,6 +16,7 @@ final class TestHostGuardTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testGuardPreventsAccountLoad() {
         // 守卫为真时，AppRootView / AccountsPage 都不会发起请求。
         XCTAssertTrue(ProcessInfo.processInfo.isRunningUnitTests)
@@ -25,6 +26,7 @@ final class TestHostGuardTests: XCTestCase {
         XCTAssertFalse(model.isBusy, "测试里不应有进行中的加载")
     }
 
+    @MainActor
     func testRelayModelDoesNotProbeOnInit() {
         // RelayModel 的 init 不应发请求；探测只在 bootstrap() 里。
         let model = RelayModel()
