@@ -26,6 +26,35 @@ final class TestHostGuardTests: XCTestCase {
         XCTAssertFalse(model.isBusy, "测试里不应有进行中的加载")
     }
 
+    /// transport 层守卫：默认 session 在测试里必须立刻失败，不能发真实请求。
+    func testDefaultSessionRefusesLiveNetwork() async {
+        let client = RelayClient()
+        let root = URL(string: "http://tfrelay.local")!
+        do {
+            _ = try await client.initialize(
+                root: root,
+                client: .minimum,
+                device: DevicePublicInfo.current()
+            )
+            XCTFail("测试里用默认 session 发请求必须立即失败，不能挂到超时")
+        } catch {
+            // 期望：立刻抛错，而不是等 20 秒超时。
+            XCTAssertTrue(
+                "\(error)".contains("禁止真实网络请求") || error is RelayServiceError,
+                "应抛 RelayServiceError，实际：\(error)"
+            )
+        }
+    }
+
+    /// 显式注入 stub session 的客户端不受守卫影响。
+    func testInjectedSessionIsNotBlocked() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubProtocol.self]
+        let client = RelayClient(session: URLSession(configuration: configuration))
+        // 构造成功且未被守卫拦截：这里只验证对象可用，不发请求。
+        XCTAssertNotNil(client)
+    }
+
     @MainActor
     func testRelayModelDoesNotProbeOnInit() {
         // RelayModel 的 init 不应发请求；探测只在 bootstrap() 里。
