@@ -118,14 +118,22 @@ enum PairingContent {
         let altIrk = try readDataField(fields, "alt_irk", length: 16)
         let privateKey = try readDataField(fields, "private_key", length: 32)
 
+        // 设备名与 UDID 是可选字段：真机导出的 pairing 文件带这两个键
+        // （如 device_name = "HUAWEI Mate 90 Pro Max"），缺失时才回退。
+        // 此前硬编码成「导入的设备」并在界面上显示错误的名字。
+        let deviceName = try? decodeXMLString(fields["device_name"]?.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let deviceUDID = try? decodeXMLString(fields["device_udid"]?.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
         return PairingRecord(
-            deviceName: "导入的设备",
+            deviceName: (deviceName?.isEmpty == false) ? deviceName! : "导入的设备",
             identifier: identifier,
             privateKey: privateKey,
             publicKey: publicKey,
             altIrk: altIrk,
             hostAltIRK: nil,
-            deviceUDID: "",
+            deviceUDID: deviceUDID ?? "",
             pairedAt: Date()
         )
     }
@@ -175,6 +183,8 @@ enum PairingContent {
         <key>public_key</key><data>\(record.publicKey.base64EncodedString())</data>
         <key>private_key</key><data>\(record.privateKey.base64EncodedString())</data>
         <key>alt_irk</key><data>\(record.altIrk.base64EncodedString())</data>
+        <key>device_name</key><string>\(escape(record.deviceName))</string>
+        <key>device_udid</key><string>\(escape(record.deviceUDID))</string>
         </dict></plist>
         """
     }
@@ -251,6 +261,11 @@ final class PairingFilePicker: NSObject, UIDocumentPickerDelegate {
         controller.dismiss(animated: true)
     }
 
+    /// 用户取消时必须 resume continuation，否则调用方会永久挂起。
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish(nil)
+        controller.dismiss(animated: true)
+    }
 
     private func finish(_ value: URL?) {
         lock.lock()

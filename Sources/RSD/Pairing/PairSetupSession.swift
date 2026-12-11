@@ -207,7 +207,12 @@ enum PairSetupRunner {
         }
 
         let listener = try NWListener(using: parameters, on: .any)
+        // 广播时必须把 name 覆盖成 pairingHostName：BonjourTXT.pairing 里的
+        // "Scripting WLOC" 是源项目的基线值，源实现在 pair_setup.ts 里用
+        // { ...pairingTXT(...), name: HOST_NAME } 覆盖。漏掉这步会让系统的
+        // 开发者配对页面显示「Pair with Scripting WLOC」而非本项目名。
         let txt = try BonjourTXT.pairing(identifier: host.identifier, hostAltIRK: host.hostAltIRK)
+            .map { $0.0 == "name" ? ("name", pairingHostName) : $0 }
         listener.service = NWListener.Service(
             name: host.identifier,
             type: pairingServiceType,

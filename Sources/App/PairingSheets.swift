@@ -11,7 +11,7 @@ struct PairingImportSheet: View {
     var onPaste: () -> Void
     var onCancel: () -> Void
 
-    @State private var showFile = false
+    @State private var activePicker: PairingFilePicker?
 
     var body: some View {
         NavigationStack {
@@ -29,7 +29,7 @@ struct PairingImportSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 PrimaryActionButton(title: "从文件导入", systemImage: "square.and.arrow.down") {
-                    showFile = true
+                    presentFilePicker()
                 }
                 SecondaryActionButton(title: "粘贴导入", systemImage: "square.and.arrow.up.on.square") {
                     onPaste()
@@ -49,28 +49,34 @@ struct PairingImportSheet: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $showFile,
-            allowedContentTypes: [UTType.xml, UTType(filenameExtension: "plist")!],
-            allowsMultipleSelection: false,
-            onCompletion: { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first { onFile(url) }
-                case .failure(let error):
-                    // 取消与失败都原样交回；面板不做额外处理。
-                    onCancel()
-                    _ = error
-                }
-            }
-        )
+    }
+
+    /// 侧载环境下 SwiftUI .fileImporter 静默失效（真机实测「选择导入文件无反应」），
+    /// 改用 UIDocumentPickerViewController 直接呈现。
+    private func presentFilePicker() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+              let root = scene.keyWindow?.rootViewController else { return }
+
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+
+        let picker = PairingFilePicker()
+        // picker 必须被强引用到回调结束，否则 delegate 回调时已释放。
+        activePicker = picker
+        Task { @MainActor in
+            let url = try? await picker.pick(in: top)
+            activePicker = nil
+            if let url { onFile(url) }
+        }
     }
 }
 
 /// 粘贴 XML pairing.plist 内容的输入面板。
 struct PastePairingView: View {
     @Environment(\.dismiss) private var dismiss
-    var onConfirm: (String) -> Void
+    var onConfirmRecord: (PairingRecord) -> Void
     var onCancel: () -> Void
 
     @State private var text = ""
@@ -88,6 +94,14 @@ struct PastePairingView: View {
 
                 TextEditor(text: $text)
                     .font(.caption)
+                    .onChange(of: text) { _, newValue in
+                        // 超过上限就截断：parse 的正则扫描在超大文本上既慢又没意义。
+                        let limit = PairingContent.maxBytes
+                        if newValue.utf8.count > limit {
+                            text = String(newValue.prefix(limit))
+                            error = "内容超过 \(limit / 1024) KiB，已截断"
+                        }
+                    }
                     .textSelection(.enabled)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -102,12 +116,16 @@ struct PastePairingView: View {
                 }
 
                 PrimaryActionButton(title: "验证并导入", systemImage: "checkmark.circle.fill") {
-                    guard let parsed = try? PairingContent.parse(text) else {
-                        error = "配对内容格式无效，请检查后重试"
-                        return
+                    // 只解析一次并直接传记录：此前按钮内解析一次、onConfirm 内又解析一次，
+                    // 两次解析之间文本不变但状态可能已变，且浪费一次大文本正则扫描。
+                    do {
+                        let record = try PairingContent.parse(text)
+                        onConfirmRecord(record)
+                    } catch let parseError {
+                        // 注意：catch 的隐式绑定不能叫 error —— 会与 @State var error 撞名，
+                        // 触发 Swift 编译器的断言崩溃（TypeCheckDecl.cpp:2766）。
+                        error = errorDescription(of: parseError)
                     }
-                    _ = parsed
-                    onConfirm(text)
                 }
                 .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
             }

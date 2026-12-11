@@ -63,8 +63,8 @@ struct AppRootView: View {
         }
         .sheet(isPresented: $showPastePairing) {
             PastePairingView(
-                onConfirm: { text in
-                    relay.importPairing(text: text)
+                onConfirmRecord: { record in
+                    relay.importPairing(record: record, source: "粘贴")
                     showPastePairing = false
                 },
                 onCancel: { showPastePairing = false }
