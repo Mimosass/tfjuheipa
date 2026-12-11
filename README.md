@@ -47,9 +47,14 @@
 
 ### 验证状态（必须分清）
 
-- **单元测试**：296 个用例，CI 每次运行（`./scripts/test.sh`）。覆盖协议栈每一层
-  （TLV8 / OPACK / SRP / XPC / HTTP2 / TLS PSK / RPPairing / PairSetup）、密码学原语、
-  配对导入导出、镜像校验、入口校验、中转 API、设备错误解包、登录状态机。
+- **单元测试**：384 个用例，CI 每次运行（`./scripts/test.sh`）。覆盖：
+  - 协议栈：TLV8 / OPACK / SRP / XPC / HTTP2 / TLS PSK / RPPairing / PairSetup
+  - 密码学原语与启动载荷
+  - 配对导入导出、镜像校验（含安全边界）、设备错误解包
+  - 入口校验、中转 API 客户端、登录链配置与响应判定
+  - 液态玻璃设计系统的 API 语义（防退化成非玻璃实现）
+  - 中转页与账号页的状态模型
+
 - **本机自检**：`./scripts/verify-loopback.sh` 直接编译真实源文件，在 macOS 真实
   Network 栈上跑 17 项（资源 MIME、缓存头、404、非 GET 拒绝、目录穿越、3 MB 不截断）。
 - **外部核对**：开发者镜像清单的 SHA-384 与长度已对真实文件验证（`Image.dmg`
