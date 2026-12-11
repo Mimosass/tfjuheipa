@@ -38,7 +38,9 @@ final class PairingContentTests: XCTestCase {
         for key in ["identifier", "public_key", "private_key", "alt_irk", "device_name", "device_udid"] {
             XCTAssertTrue(xml.contains("<key>\(key)</key>"), "导出缺少 \(key)")
         }
-        XCTAssertFalse(xml.contains("<dict>\n<key>"), "必须是平铺结构，不能嵌套")
+        // 平铺：整个文档只有一个 <dict>，字段都是 string/data。
+        XCTAssertEqual(xml.components(separatedBy: "<dict>").count - 1, 1, "只能有一个 dict")
+        XCTAssertEqual(xml.components(separatedBy: "<array>").count - 1, 0, "不能有 array")
     }
 
     /// 真机 pairing 文件的字段必须原样读出（issue #29）。
