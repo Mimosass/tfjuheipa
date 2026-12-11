@@ -37,6 +37,8 @@ struct AccountsPage: View {
             Button("取消", role: .cancel) {}
         }
         .task {
+            // 测试宿主里不发真实请求（见 AppRootView 的同一守卫）。
+            guard !ProcessInfo.processInfo.isRunningUnitTests else { return }
             if accounts.accounts.isEmpty, accounts.loadState == .idle {
                 await accounts.load()
             }

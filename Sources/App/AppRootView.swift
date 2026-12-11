@@ -76,6 +76,11 @@ struct AppRootView: View {
             }
         }
         .task {
+            // 单元测试用真实 App 作 TEST_HOST：此时不启动任何 UI 逻辑。
+            // 否则 AccountsPage.task 会发真实请求到中转地址，把测试挂到超时
+            // （CI 日志确认：请求 http://tfrelay.local/api/v1/control/initialize
+            // 挂 13 分钟后任务被取消）。
+            guard !ProcessInfo.processInfo.isRunningUnitTests else { return }
             // 账号只负责从本机缓存恢复展示；真实数据要等用户主动刷新。
             accounts.restore()
             await relay.bootstrap()
