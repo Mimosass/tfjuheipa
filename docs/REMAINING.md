@@ -80,3 +80,17 @@
 
 若失败，先看自检/日志里登录运行时的错误：`LoginRuntimeError` 会区分
 「资源缺失」「加载失败」「脚本失败」「本地服务启动失败」四类。
+
+## 4. 测试覆盖边界（防误判）
+
+单元测试覆盖的是**确定性逻辑**，不是全部代码。以下模块没有测试，且原因各不相同：
+
+**UI 视图**（13 个）：需要真机截图才能判断对比度、动态字体与布局；
+代码层面的断言只能防 API 语义退化（见 `LiquidGlassDesignTests`），不能验证视觉效果。
+
+**需设备或网络的模块**（8 个）：`RSDTunnelClient`、`ImageMounter`、`DeveloperImageStore`、
+`Diagnostics`、`RSDCoordinator`、`StoreLoginCoordinator`、`WebLoginRuntime`、`StoreLoginEngine`。
+它们的正确性取决于设备响应，不是本地计算。
+
+**为什么这很重要**：384 个用例全过**不等于** App 在设备上可用。
+测试防的是回归，不能替代首次真机验证。
