@@ -247,7 +247,11 @@ final class PairingFilePicker: NSObject, UIDocumentPickerDelegate {
             lock.lock()
             pending = continuation
             lock.unlock()
-            let controller = UIDocumentPickerViewController(documentTypes: ["public.xml", "com.apple.property-list"], in: .open)
+            // .mobiledevicepairing 是动态 UTI（dyn.ah62d4…），既不 conforms to
+            // public.xml 也不 conforms to com.apple.property-list——按这两个类型
+            // 过滤会让它直接置灰不可选（真机实测「选择配对文件没反应」）。
+            // 改用 public.data 放行所有文件，内容是否合法由 parse 判定。
+            let controller = UIDocumentPickerViewController(documentTypes: ["public.data"], in: .open)
             controller.delegate = self
             controller.modalPresentationStyle = .formSheet
             DispatchQueue.main.async {

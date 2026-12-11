@@ -2,6 +2,13 @@ import SwiftUI
 
 @main
 struct TFRelayApp: App {
+    init() {
+        // App 被杀后实时活动会残留在岛上，启动时强制清理。
+        Task { @MainActor in
+            RelayActivityController.shared.endLeftovers()
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             AppRootView()

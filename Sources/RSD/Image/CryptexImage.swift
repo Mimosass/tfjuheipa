@@ -142,7 +142,8 @@ enum CryptexImage {
             throw CryptexError.invalidNonce
         }
         let start = 2
-        return blob.subdata(in: start ..< start + Int(length))
+        let base = blob.startIndex
+        return blob.subdata(in: base + start ..< base + start + Int(length))
     }
 
     /// 按 utf16 偏移取子串；越界返回 nil 而不是崩溃。

@@ -50,7 +50,11 @@ enum TLV8 {
                 var chunk = Data(capacity: 2 + size)
                 chunk.append(entry.type)
                 chunk.append(UInt8(size))
-                chunk.append(entry.data.subdata(in: offset ..< offset + size))
+                // 必须用相对索引：entry.data 可能是切片（startIndex != 0），
+                // 裸偏移会让 subdata(in:) 越界崩溃。validatePairing 传入的
+                // 设备公钥正是 TLV8.decode 切出来的切片（真机崩溃日志确认）。
+                let base = entry.data.startIndex
+                chunk.append(entry.data.subdata(in: base + offset ..< base + offset + size))
                 parts.append(chunk)
                 offset += size
             }

@@ -318,6 +318,18 @@ final class RelayModel {
         guard !isBusy else { return }
         phase = .pairing
         append(.info, "开始无码配对：请在系统设置的开发者配对页面选择 TestFlight Relay 并确认")
+        RelayActivityController.shared.begin(
+            goal: "无码配对",
+            stage: .pairing,
+            message: "请在系统设置中选择「与 TestFlight Relay 配对」并确认"
+        )
+        // 配对期间用户要切到系统设置，App 进后台会被挂起、Bonjour 监听停摆。
+        // 申请后台时间覆盖这个窗口；任务结束（成功/失败/取消）时释放。
+        BackgroundKeeper.shared.keepAlive { [weak self] in
+            Task { @MainActor in
+                self?.append(.error, "后台时间耗尽，配对监听已停止，请重新开始")
+            }
+        }
         task?.cancel()
         task = Task { [weak self] in
             guard let self else { return }
@@ -327,6 +339,8 @@ final class RelayModel {
                 })
                 let info = await RSDCoordinator.shared.pairingInfo()
                 await MainActor.run {
+                    BackgroundKeeper.shared.end()
+                    RelayActivityController.shared.finish(stage: .done, message: "配对完成")
                     self.pairing = info
                     self.phase = .done
                     self.append(.result, "配对完成：\(info.label)")
@@ -334,11 +348,28 @@ final class RelayModel {
                 }
             } catch {
                 await MainActor.run {
+                    BackgroundKeeper.shared.end()
+                    RelayActivityController.shared.finish(stage: .failed, message: error.localizedDescription)
                     self.phase = .failed(error.localizedDescription)
                     self.append(.error, error.localizedDescription)
                     Feedback.failure()
                 }
             }
+        }
+    }
+
+    /// 把准备进度映射到实时活动的阶段。
+    private static func activityStage(
+        for stage: PreparationProgress.Stage
+    ) -> RelayActivityAttributes.Stage {
+        switch stage {
+        case .checking: return .connecting
+        case .downloading: return .downloading
+        case .signing: return .signing
+        case .uploading: return .uploading
+        case .mounting: return .mounting
+        case .launching: return .launching
+        case .done: return .done
         }
     }
 
@@ -351,6 +382,12 @@ final class RelayModel {
         }
         phase = .preparing
         append(.info, "启动 TestFlight，ServerRoot = \(root.absoluteString)")
+        RelayActivityController.shared.begin(
+            goal: "启动 TestFlight",
+            stage: .connecting,
+            message: "正在建立隧道"
+        )
+        BackgroundKeeper.shared.keepAlive()
         task?.cancel()
         task = Task { [weak self] in
             guard let self else { return }
@@ -367,10 +404,19 @@ final class RelayModel {
                             if let message = progress.message {
                                 self.append(.info, message)
                             }
+                            // 岛上实时显示当前阶段与进度。
+                            RelayActivityController.shared.update(
+                                stage: Self.activityStage(for: progress.stage),
+                                message: progress.message ?? progress.stage.rawValue,
+                                completedBytes: progress.completedBytes,
+                                totalBytes: progress.totalBytes
+                            )
                         }
                     }
                 )
                 await MainActor.run {
+                    BackgroundKeeper.shared.end()
+                    RelayActivityController.shared.finish(stage: .done, message: "TestFlight 已启动")
                     self.phase = .done
                     self.lastLaunch = .now
                     self.clientVersion = report.clientVersion
@@ -379,6 +425,8 @@ final class RelayModel {
                 }
             } catch {
                 await MainActor.run {
+                    BackgroundKeeper.shared.end()
+                    RelayActivityController.shared.finish(stage: .failed, message: error.localizedDescription)
                     self.phase = .failed(error.localizedDescription)
                     self.append(.error, error.localizedDescription)
                     Feedback.failure()

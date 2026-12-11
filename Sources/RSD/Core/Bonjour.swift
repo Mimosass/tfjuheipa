@@ -119,7 +119,8 @@ enum BonjourTXT {
             let length = Int(data[data.startIndex + offset])
             offset += 1
             guard offset + length <= data.count else { break }
-            let entry = data.subdata(in: offset ..< offset + length)
+            let base = data.startIndex
+            let entry = data.subdata(in: base + offset ..< base + offset + length)
             offset += length
             if let text = String(data: entry, encoding: .utf8), let separator = text.firstIndex(of: "=") {
                 result[String(text[text.startIndex ..< separator])] = String(text[text.index(after: separator)...])

@@ -119,7 +119,7 @@ final class LoginLoopbackServer: @unchecked Sendable {
                 if let data, !data.isEmpty {
                     buffer.append(data)
                     if let headerEnd = Self.headerEnd(in: buffer) {
-                        let header = buffer.subdata(in: 0 ..< headerEnd)
+                        let header = buffer.subdata(in: buffer.startIndex ..< buffer.startIndex + headerEnd)
                         self.respond(to: header, on: connection)
                         return
                     }
