@@ -98,7 +98,7 @@ enum CryptexRemote {
                 if isCancelled() { throw CryptexRemoteError.cancelled }
                 let end = min(offset + 16_384, transfer.bytes.count)
                 try await client.sendDataControlled(
-                    transfer.bytes.subdata(in: offset ..< end),
+                    transfer.bytes.subdata(in: transfer.bytes.startIndex + offset ..< transfer.bytes.startIndex + end),
                     streamId: stream
                 ) { bytes in
                     progress(completed + bytes, total, transfer.name)

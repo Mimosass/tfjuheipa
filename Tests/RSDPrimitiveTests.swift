@@ -39,6 +39,32 @@ final class RSDPrimitiveTests: XCTestCase {
         XCTAssertThrowsError(try TLV8.strictDecode(bad))
     }
 
+    /// 切片（startIndex != 0）必须能正常编码。
+    ///
+    /// 这是真机崩溃的回归测试（崩溃日志：TLV8.encode → Data.subdata(in:) 越界）：
+    /// validatePairing 把 TLV8.decode 切出来的设备公钥切片传回 encode，
+    /// 而 encode 用裸偏移访问，在切片上越界。
+    func testTLV8EncodesSlicedData() throws {
+        // 构造一个 startIndex 不为 0 的切片。
+        let padded = Data(repeating: 0xFF, count: 8) + Data(repeating: 0x42, count: 32)
+        let slice = padded[padded.startIndex + 8 ..< padded.startIndex + 40]
+        XCTAssertNotEqual(slice.startIndex, 0, "前置条件：必须是切片")
+
+        let encoded = TLV8.encode([TLV8Entry(type: TLV8Type.publicKey, data: slice)])
+        XCTAssertEqual(try TLV8.decode(encoded)[TLV8Type.publicKey], Data(repeating: 0x42, count: 32))
+    }
+
+    /// 切片 + 超过 255 字节（触发分块循环）也必须正确。
+    func testTLV8EncodesLongSlicedData() throws {
+        let payload = Data(repeating: 0xAB, count: 600)
+        let padded = Data(repeating: 0x00, count: 5) + payload
+        let slice = padded[padded.startIndex + 5 ..< padded.startIndex + 605]
+        XCTAssertNotEqual(slice.startIndex, 0)
+
+        let encoded = TLV8.encode([TLV8Entry(type: TLV8Type.encryptedData, data: slice)])
+        XCTAssertEqual(try TLV8.decode(encoded)[TLV8Type.encryptedData], payload)
+    }
+
     func testTLV8ErrorHelpers() throws {
         let errorTLV = TLV8.encode([TLV8Entry(type: TLV8Type.errorResponse, data: Data([0x09]))])
         let map = try TLV8.decode(errorTLV)

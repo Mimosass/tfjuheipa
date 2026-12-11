@@ -158,7 +158,8 @@ enum ImageMounter {
         while offset < image.count {
             if isCancelled() { throw ImageMounterError.cancelled }
             let end = min(offset + streamMaxChunk, image.count)
-            try await session.stream.write(image.subdata(in: offset ..< end))
+            let base = image.startIndex
+            try await session.stream.write(image.subdata(in: base + offset ..< base + end))
             offset = end
             if Date().timeIntervalSince(lastReport) >= 0.1 || offset >= image.count {
                 lastReport = Date()

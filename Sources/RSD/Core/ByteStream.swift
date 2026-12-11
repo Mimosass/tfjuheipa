@@ -76,7 +76,9 @@ func writeAll(_ stream: ByteStream, _ data: Data) async throws {
     var offset = 0
     while offset < data.count {
         let end = min(offset + streamMaxChunk, data.count)
-        try await stream.write(data.subdata(in: offset ..< end))
+        // 相对索引：data 可能是切片，裸偏移会越界。
+        let base = data.startIndex
+        try await stream.write(data.subdata(in: base + offset ..< base + end))
         offset = end
     }
 }

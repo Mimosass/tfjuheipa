@@ -28,6 +28,8 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+        excludes:
+          - "LiveActivity/**"
       - path: Resources/StoreLogin
         type: folder
         buildPhase: resources
@@ -46,6 +48,29 @@ targets:
         ENABLE_PREVIEWS: "YES"
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
+    dependencies:
+      - target: TFRelayActivity
+        embed: true
+  # 灵动岛 / 实时活动：单个 WidgetKit 扩展只占 1 个 App ID
+  # （SideStore 通常只给 3 个，不要为每种能力各建一个扩展）。
+  TFRelayActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources/LiveActivity
+      - path: Sources/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhengkuo.tfrelay.activity
+        PRODUCT_NAME: TFRelayActivity
+        INFOPLIST_FILE: Sources/LiveActivity/Info.plist
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        SKIP_INSTALL: "YES"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]
   TFRelayTests:
     type: bundle.unit-test
     platform: iOS
