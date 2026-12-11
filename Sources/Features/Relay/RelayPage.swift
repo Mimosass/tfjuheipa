@@ -16,7 +16,8 @@ struct RelayPage: View {
                 logCard
             }
             .padding(.horizontal, 20)
-            .padding(.top, 4)
+            // 与顶栏的 TestFlight Relay 字标拉开间距：真机截图里两者粘在一起。
+            .padding(.top, 18)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -28,6 +29,7 @@ struct RelayPage: View {
     private var hero: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("让 TestFlight 走你自己的中转")
+                .padding(.top, 2)
                 .font(.system(.title3, design: .rounded).weight(.bold))
             Text("通过本机 RSD 配对，以自定义 ServerRoot 重启 TestFlight；账号与中转都在本机完成。")
                 .font(.footnote)
@@ -124,7 +126,8 @@ struct RelayPage: View {
                     HStack(spacing: 8) {
                         SecondaryActionButton(
                             title: "重新探测",
-                            systemImage: "dot.radiowaves.left.and.right"
+                            systemImage: "dot.radiowaves.left.and.right",
+                            expands: false
                         ) {
                             Task { await relay.probeLoopback() }
                         }

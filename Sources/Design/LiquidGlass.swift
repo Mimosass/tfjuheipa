@@ -89,6 +89,9 @@ struct SecondaryActionButton: View {
     var title: String
     var systemImage: String?
     var isEnabled: Bool = true
+    /// 是否撑满可用宽度。横排多个按钮时设 false，否则会被拉成很高的胶囊
+    /// （真机截图里「重新探测」按钮过高）。
+    var expands: Bool = true
     var action: () -> Void
 
     var body: some View {
@@ -98,9 +101,12 @@ struct SecondaryActionButton: View {
                     Image(systemName: systemImage)
                 }
                 Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .frame(maxWidth: expands ? .infinity : nil)
+            .padding(.horizontal, expands ? 0 : 14)
+            .padding(.vertical, 9)
         }
         .buttonStyle(.glass)
         .disabled(!isEnabled)

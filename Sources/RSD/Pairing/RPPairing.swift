@@ -23,8 +23,15 @@ private func pairVerifyNonce(_ step: Int) -> Data {
     return nonce
 }
 
+/// 加密请求的序列号 nonce：12 字节，前 8 字节是 u64le 序列号，后 4 字节补零。
+///
+/// 必须是 12 字节：ChaCha20-Poly1305 的 nonce 长度固定为 12。
+/// 源实现 rppairing.ts 是 `new Uint8Array(12)` 再 `set(u64le(sequence), 0)`，
+/// 本实现此前只返回 8 字节的 u64le，导致启动时抛「随机数长度无效」。
 private func streamNonce(_ sequence: UInt64) -> Data {
-    Bytes.u64le(sequence)
+    var nonce = Data(repeating: 0, count: 12)
+    nonce.replaceSubrange(0 ..< 8, with: Bytes.u64le(sequence))
+    return nonce
 }
 
 /// 设备在 pair-verify 里拒绝了主机凭据。
@@ -464,4 +471,12 @@ enum RPPairingError: LocalizedError {
         case .missingEncryptedResponse: return "设备未返回加密响应"
         }
     }
+}
+// MARK: - 测试入口
+//
+// nonce 构造函数是 private 的，但长度必须回归测试（真机曾因 8 字节 nonce
+// 抛「随机数长度无效」）。这里只暴露构造结果，不暴露内部状态。
+enum RPPairingTestHooks {
+    static func streamNonce(_ sequence: UInt64) -> Data { streamNonce(sequence) }
+    static func pairVerifyNonce(_ step: Int) -> Data { pairVerifyNonce(step) }
 }

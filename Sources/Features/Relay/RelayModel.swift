@@ -323,6 +323,9 @@ final class RelayModel {
             stage: .pairing,
             message: "请在系统设置中选择「与 TestFlight Relay 配对」并确认"
         )
+        if let failure = RelayActivityController.shared.lastFailure {
+            append(.error, failure)
+        }
         // 配对期间用户要切到系统设置，App 进后台会被挂起、Bonjour 监听停摆。
         // 申请后台时间覆盖这个窗口；任务结束（成功/失败/取消）时释放。
         BackgroundKeeper.shared.keepAlive { [weak self] in
@@ -387,6 +390,9 @@ final class RelayModel {
             stage: .connecting,
             message: "正在建立隧道"
         )
+        if let failure = RelayActivityController.shared.lastFailure {
+            append(.error, failure)
+        }
         BackgroundKeeper.shared.keepAlive()
         task?.cancel()
         task = Task { [weak self] in

@@ -6,7 +6,13 @@ import UIKit
 /// 中转地址的读取、校验与持久化。
 /// 与源项目保持一致：默认 `http://tf-relay.test`，只接受 HTTP/HTTPS，且不允许携带凭据或片段。
 struct RelayAddress: Equatable, Sendable {
-    static let defaultRoot = "http://tf-relay.test"
+    /// 默认中转地址。
+    ///
+    /// 源项目用 `http://tf-relay.test`；这里换成 `tfrelay.local`，避免与用户
+    /// 机器上已有的 Surge/Loon 模块脚本里可能出现的 `tf-relay.test` 撞名。
+    /// `.local` 保留 RFC 6762 的本地域名语义，不会被公网 DNS 解析。
+    /// 用户仍可在中转卡里改成自己的实际地址。
+    static let defaultRoot = "http://tfrelay.local"
     static let storageKey = "server_root"
 
     var raw: String

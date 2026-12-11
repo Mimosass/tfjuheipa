@@ -49,26 +49,70 @@ struct PairingImportSheet: View {
                 }
             }
         }
+        .sheet(isPresented: $showPicker) {
+            DocumentPickerHost(
+                onPick: { url in
+                    showPicker = false
+                    onFile(url)
+                },
+                onCancel: { showPicker = false }
+            )
+        }
     }
 
     /// 侧载环境下 SwiftUI .fileImporter 静默失效（真机实测「选择导入文件无反应」），
     /// 改用 UIDocumentPickerViewController 直接呈现。
+    ///
+    /// 注意：不能在 sheet 里用 UIApplication 找根控制器再 present —— 本视图自己
+    /// 就是 sheet 模态呈现的，从它身上再 present 会被静默吞掉（真机实测仍无反应）。
+    /// 正确做法是用 UIViewControllerRepresentable 让它在自身层级 present。
+    @State private var showPicker = false
+
     private func presentFilePicker() {
-        guard let scene = UIApplication.shared.connectedScenes
-            .compactMap({ $0 as? UIWindowScene })
-            .first(where: { $0.activationState == .foregroundActive }),
-              let root = scene.keyWindow?.rootViewController else { return }
+        showPicker = true
+    }
+}
 
-        var top = root
-        while let presented = top.presentedViewController { top = presented }
+/// 承载 UIDocumentPickerViewController 的桥接视图。
+private struct DocumentPickerHost: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    var onCancel: () -> Void
 
-        let picker = PairingFilePicker()
-        // picker 必须被强引用到回调结束，否则 delegate 回调时已释放。
-        activePicker = picker
-        Task { @MainActor in
-            let url = try? await picker.pick(in: top)
-            activePicker = nil
-            if let url { onFile(url) }
+    func makeUIViewController(context: Context) -> UIViewController {
+        let host = UIViewController()
+        host.view.backgroundColor = .clear
+        // 延后到下一个 runloop：此时 host 已完成布局，可以安全 present。
+        DispatchQueue.main.async {
+            let picker = UIDocumentPickerViewController(documentTypes: ["public.data"], in: .open)
+            picker.delegate = context.coordinator
+            picker.modalPresentationStyle = .formSheet
+            picker.allowsMultipleSelection = false
+            host.present(picker, animated: true)
+        }
+        return host
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        private let onPick: (URL) -> Void
+        private let onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let url = urls.first { onPick(url) } else { onCancel() }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
         }
     }
 }

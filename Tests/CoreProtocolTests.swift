@@ -368,4 +368,38 @@ final class CoreProtocolTests: XCTestCase {
         XCTAssertEqual(version.first { $0.key == "stringValue" }?.value.stringValue, "629.3")
         XCTAssertEqual(version.first { $0.key == "originalComponentsCount" }?.value, .int64(2))
     }
+
+    /// 加密请求的序列号 nonce 必须是 12 字节。
+    ///
+    /// 回归测试（真机「随机数长度无效」）：此前 streamNonce 只返回 8 字节的 u64le，
+    /// 而 ChaCha20-Poly1305 要求 12 字节。源实现是 new Uint8Array(12) 再 set(u64le, 0)。
+    func testStreamNonceIsTwelveBytes() {
+        for sequence: UInt64 in [0, 1, 255, 256, UInt64.max] {
+            let nonce = RPPairingTestHooks.streamNonce(sequence)
+            XCTAssertEqual(nonce.count, 12, "序列号 \(sequence) 的 nonce 必须是 12 字节")
+
+            // 前 8 字节是 u64le 序列号，后 4 字节补零。
+            XCTAssertEqual(nonce.subdata(in: nonce.startIndex ..< nonce.startIndex + 8), Bytes.u64le(sequence))
+            XCTAssertEqual(nonce.subdata(in: nonce.startIndex + 8 ..< nonce.startIndex + 12), Data(repeating: 0, count: 4))
+        }
+    }
+
+    /// pair-verify 的 nonce 也是 12 字节：前 4 字节补零 + 8 字节 PV-Msg0N。
+    func testPairVerifyNonceIsTwelveBytes() {
+        for step in 1 ... 6 {
+            let nonce = RPPairingTestHooks.pairVerifyNonce(step)
+            XCTAssertEqual(nonce.count, 12, "步骤 \(step) 的 nonce 必须是 12 字节")
+            XCTAssertEqual(nonce.subdata(in: nonce.startIndex + 4 ..< nonce.startIndex + 12), Data("PV-Msg0\(step)".utf8))
+        }
+    }
+
+    /// 两个 nonce 都必须能被 ChaChaPoly 接受（长度非法会抛 invalidNonce）。
+    func testNoncesAcceptedByChaCha() throws {
+        let key = Data(repeating: 0x42, count: 32)
+        let streamNonce = RPPairingTestHooks.streamNonce(7)
+        let verifyNonce = RPPairingTestHooks.pairVerifyNonce(3)
+        XCTAssertNoThrow(try RSDCrypto.chachaSeal(key: key, nonce: streamNonce, plaintext: Data("x".utf8)))
+        XCTAssertNoThrow(try RSDCrypto.chachaSeal(key: key, nonce: verifyNonce, plaintext: Data("x".utf8)))
+    }
+
 }
