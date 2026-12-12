@@ -123,11 +123,12 @@ struct RelayPage: View {
                         relay.performPrimaryAction()
                     }
 
+                    // 四个次要操作分两行：单行放不下会把文字截成「删…」「导…」。
+                    // 真机截图里四个按钮挤在一行，标题只剩首字加省略号。
                     HStack(spacing: 8) {
                         SecondaryActionButton(
                             title: "重新探测",
-                            systemImage: "dot.radiowaves.left.and.right",
-                            expands: false
+                            systemImage: "dot.radiowaves.left.and.right"
                         ) {
                             Task { await relay.probeLoopback() }
                         }
@@ -141,7 +142,9 @@ struct RelayPage: View {
                                 relay.removePairing()
                             }
                         }
+                    }
 
+                    HStack(spacing: 8) {
                         SecondaryActionButton(
                             title: "导入配对",
                             systemImage: "square.and.arrow.down"

@@ -2,25 +2,50 @@ import Foundation
 
 // MARK: - TLS 适配
 
-/// 把 TLSPSKClient 当作 ByteStream 使用。
+/// 把 TLS 客户端（1.2 或 1.3）当作 ByteStream 使用。
 final class TLSStream: ByteStream, @unchecked Sendable {
     private let client: TLSPSKClient
+    private let client12: TLS12PSKClient?
+    /// 实际握手成功的协议版本，供自检与日志显示。
+    let negotiated: String
 
     init(client: TLSPSKClient) {
         self.client = client
+        self.client12 = nil
+        self.negotiated = "TLS 1.3 外部 PSK"
+    }
+
+    init(client12: TLS12PSKClient) {
+        self.client12 = client12
+        // TLSPSKClient 只作为占位，实际读写走 client12。
+        self.client = TLSPSKClient(stream: NullByteStream(), configuration: .init(
+            identity: Data(),
+            preSharedKey: Data(repeating: 0, count: 32)
+        ))
+        self.negotiated = "TLS 1.2 PSK 套件"
     }
 
     func read(max: Int) async throws -> Data? {
-        try await client.read(max: max)
+        if let client12 { return try await client12.read() }
+        return try await client.read(max: max)
     }
 
     func write(_ data: Data) async throws {
+        if let client12 { return try await client12.write(data) }
         try await client.write(data)
     }
 
     func close() async {
+        if let client12 { await client12.close(); return }
         await client.close()
     }
+}
+
+/// 永不读写、只占位的流：TLS 1.2 路径下 TLSPSKClient 不参与通信。
+private final class NullByteStream: ByteStream, @unchecked Sendable {
+    func read(max: Int) async throws -> Data? { nil }
+    func write(_ data: Data) async throws {}
+    func close() async {}
 }
 
 // MARK: - 隧道
@@ -43,6 +68,10 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
     private let lock = NSLock()
     private var closed = false
+    /// 最近一次握手实际协商的协议（供自检与日志显示）。
+    private(set) var negotiatedTLS = "未握手"
+    /// 最近一次 CDTunnel 握手响应摘要（诊断用）。
+    private(set) var tunnelResponseSummary = "无"
 
     init(host: String, tunnelPort: UInt16, preSharedKey: Data, pskIdentity: Data) {
         self.host = host
@@ -53,23 +82,147 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
     // MARK: 连接
 
-    private func openTLS(port: UInt16, timeoutMs: Int = 8000) async throws -> TLSStream {
-        let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
-        let client = TLSPSKClient(
-            stream: tcp,
-            configuration: .init(
-                identity: pskIdentity,
-                preSharedKey: preSharedKey,
-                serverName: nil
-            )
-        )
+    /// 建立 TLS 通道。
+    ///
+    /// ## 路径选择
+    ///
+    /// RSD 隧道实测用的是 **TLS 1.2 + PSK 套件**（`TLS_PSK_WITH_AES_128_GCM_SHA256`）：
+    /// 真机抓包显示设备回 `15 03 01 00 02 02 46`——7 字节 alert、记录版本 0x0301、
+    /// 没有 ServerHello。RFC 8446 §5.1 要求 TLS 1.3 实现的记录头必须是 0x0303，
+    /// 所以设备不是 TLS 1.3 栈。
+    ///
+    /// 因此 TLS 1.2 优先；失败时回落 TLS 1.3 外部 PSK（保留那套实现，
+    /// 未来设备或场景可能用到）。两条路径共享同一个 PSK。
+    /// 建立完整隧道：TLS 握手 → CDTunnel 握手。
+    ///
+    /// `createTcpListener` 分配的端口是**隧道传输层**入口，不是 RSD 服务入口：
+    /// TLS 握手之后必须先发 CDTunnel 握手包（`clientHandshakeRequest`）建立网络接口，
+    /// 然后才能在隧道之上跑 RemoteXPC。
+    ///
+    /// 真机实测：跳过这一步直接发 HTTP/2 前导，设备一个字节都不回
+    /// （抓包：发出 195 字节，收到 0 字节）。
+    private func openTunnelStream(
+        port: UInt16,
+        timeoutMs: Int = 8000
+    ) async throws -> (stream: TLSStream, stack: TunnelTCPStack, tunnel: CDTunnelHandshake.Established) {
+        let stream = try await openTLS(port: port, timeoutMs: timeoutMs)
         do {
-            try await client.handshake()
+            let tunnel = try await ReliableTimeout.run(
+                seconds: 10,
+                onTimeout: { await stream.close() }
+            ) {
+                try await CDTunnelHandshake.perform(on: stream)
+            }
+
+            // RSD 服务在隧道**内**的 IPv6 地址上，不在传输层端口上。
+            let serverAddress = tunnel.raw["serverAddress"] as? String ?? ""
+            let serverRSDPort = Self.uint16(tunnel.raw["serverRSDPort"]) ?? 0
+            guard !serverAddress.isEmpty, serverRSDPort > 0 else {
+                throw RSDTunnelError.malformedResponse(
+                    "CDTunnel 响应缺少 serverAddress/serverRSDPort"
+                )
+            }
+
+            lock.lock()
+            tunnelResponseSummary = "address=\(tunnel.address) mtu=\(tunnel.mtu) "
+                + "serverAddress=\(serverAddress) serverRSDPort=\(serverRSDPort)"
+            lock.unlock()
+
+            // 在隧道内建立 TCP 连接：SYN → SYN+ACK → ACK。
+            let stack = try TunnelTCPStack(
+                stream: stream,
+                configuration: .init(
+                    localAddress: tunnel.address,
+                    remoteAddress: serverAddress,
+                    remotePort: serverRSDPort
+                )
+            )
+            try await ReliableTimeout.run(
+                seconds: 10,
+                onTimeout: { await stream.close() }
+            ) {
+                try await stack.connect()
+            }
+            return (stream, stack, tunnel)
         } catch {
-            await tcp.close()
-            throw RSDTunnelError.tlsHandshake(error.localizedDescription)
+            await stream.close()
+            throw RSDTunnelError.tlsHandshake(
+                "隧道建立失败：\(error.localizedDescription)"
+            )
         }
-        return TLSStream(client: client)
+    }
+
+    /// 从 JSON 值取 UInt16 端口（可能是 NSNumber / Int / String）。
+    private static func uint16(_ value: Any?) -> UInt16? {
+        if let number = value as? NSNumber {
+            let int = number.intValue
+            return (0 ... 65535).contains(int) ? UInt16(int) : nil
+        }
+        if let int = value as? Int {
+            return (0 ... 65535).contains(int) ? UInt16(int) : nil
+        }
+        if let text = value as? String, let int = Int(text) {
+            return (0 ... 65535).contains(int) ? UInt16(int) : nil
+        }
+        return nil
+    }
+
+    private func openTLS(port: UInt16, timeoutMs: Int = 8000) async throws -> TLSStream {
+        var lastError: Error?
+
+        // 1. TLS 1.2 + PSK 套件（实测路径）
+        do {
+            let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
+            let client = TLS12PSKClient(
+                stream: tcp,
+                configuration: .init(
+                    preSharedKey: preSharedKey,
+                    identity: Data(),  // RFC 4279 允许为空
+                    serverName: nil
+                )
+            )
+            do {
+                try await client.handshake()
+                lock.lock(); negotiatedTLS = "TLS 1.2 PSK 套件（0x00A8）"; lock.unlock()
+                return TLSStream(client12: client)
+            } catch {
+                await tcp.close()
+                lastError = error
+            }
+        } catch {
+            lastError = error
+        }
+
+        // 2. 回落 TLS 1.3 外部 PSK
+        do {
+            let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
+            let client = TLSPSKClient(
+                stream: tcp,
+                configuration: .init(
+                    identity: pskIdentity,
+                    preSharedKey: preSharedKey,
+                    serverName: nil
+                )
+            )
+            do {
+                try await client.handshake()
+                lock.lock(); negotiatedTLS = "TLS 1.3 外部 PSK"; lock.unlock()
+                return TLSStream(client: client)
+            } catch {
+                await tcp.close()
+                throw RSDTunnelError.tlsHandshake(
+                    "TLS 1.2 失败（\(lastError?.localizedDescription ?? "未知")）；"
+                        + "TLS 1.3 回落也失败（\(error.localizedDescription)）"
+                )
+            }
+        } catch let error as RSDTunnelError {
+            throw error
+        } catch {
+            throw RSDTunnelError.tlsHandshake(
+                "TLS 1.2 失败（\(lastError?.localizedDescription ?? "未知")）；"
+                    + "TLS 1.3 回落连接失败（\(error.localizedDescription)）"
+            )
+        }
     }
 
     // MARK: 服务发现
@@ -78,11 +231,81 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     /// RSD 的发现请求是 HTTP/2 `GET /`，响应体是二进制 plist（含 Services 字典）。
     func listServices(refresh: Bool = true, timeout: TimeInterval = 10) async throws -> [RSDService] {
         guard !closed else { throw RSDTunnelError.closed }
-        let stream = try await openTLS(port: tunnelPort)
-        defer { Task { await stream.close() } }
 
-        let body = try await Self.discoveryRequest(client: stream, timeout: timeout)
-        return try Self.parseServices(body)
+        // 先建一次隧道拿到 CDTunnel 参数；之后每个握手变体各建一条独立 TCP 连接，
+        // 互不污染（隧道内可以多次建连）。
+        let (firstStream, firstStack, established) = try await openTunnelStream(port: tunnelPort)
+        lock.lock()
+        negotiatedTLS = "TLS 1.2 PSK + CDTunnel(\(established.address)) + TCP"
+        lock.unlock()
+
+        let serverAddress = established.raw["serverAddress"] as? String ?? ""
+        let serverRSDPort = Self.uint16(established.raw["serverRSDPort"]) ?? 0
+        let localAddress = established.address
+
+        // 逐个尝试握手组合；每个变体一条新的 TCP 连接。
+        var attempts: [RemoteXPCHandshake.Attempt] = []
+        defer {
+            Task {
+                await firstStack.close()
+                await firstStream.close()
+            }
+        }
+        // **整段必须有硬期限**：8 个变体 × (TCP 建连 + 握手) 最坏可达上百秒，
+        // 真机实测自检跑了两分钟还没结束。timeout 参数此前根本没被使用。
+        //
+        // 预算分配：总期限 timeout，单个变体最多 timeout/4，
+        // 且 TCP 建连与握手各自再受同一期限约束（超时立即返回，不等 body）。
+        let perVariant = max(1, timeout / 4)
+        do {
+            let result = try await ReliableTimeout.run(
+                seconds: timeout,
+                onTimeout: { await firstStream.close() }
+            ) {
+                // 设备只接受**一条** TCP 连接：真机实测后续建连全部被拒
+                // （变体 3-8 报「连接已被对端关闭」）。所以变体必须在同一条连接上试。
+                try await RemoteXPCHandshake.performTryingVariants(
+                    on: TunnelTCPStream(stack: firstStack),
+                    timeout: perVariant,
+                    onAttempt: { attempt in
+                        attempts.append(attempt)
+                    }
+                )
+            }
+            return try Self.parseServices(from: result.peerInfo)
+        } catch {
+            let tried = attempts.map { "\($0.name)→\($0.outcome)" }.joined(separator: "；")
+            throw RSDTunnelError.malformedResponse(
+                "\(error.localizedDescription)"
+                    + "（逐个尝试：\(tried.isEmpty ? "无" : tried)"
+                    + "；CDTunnel：\(tunnelResponseSummary)）"
+            )
+        }
+    }
+
+    /// 从 peer_info 解析服务表。
+    ///
+    /// 结构：`peer_info.Services[name].Port`（参考实现 `_require_peer_info()["Services"][name]`）。
+    static func parseServices(from peerInfo: [String: Any]) throws -> [RSDService] {
+        guard let services = peerInfo["Services"] as? [String: Any] else {
+            // 报告实际有哪些键：设备可能把服务表放在别处，或 peer_info 还没收全。
+            let keys = peerInfo.keys.sorted()
+            let shown = keys.prefix(12).map { $0.isEmpty ? "<空键>" : $0 }.joined(separator: ", ")
+            throw RSDTunnelError.malformedResponse(
+                "peer_info 里没有 Services 键（\(peerInfo.count) 个条目："
+                    + "\(keys.isEmpty ? "无" : shown)\(keys.count > 12 ? " …" : "")）"
+            )
+        }
+        var result: [RSDService] = []
+        for (name, value) in services {
+            guard let entry = value as? [String: Any] else { continue }
+            let port = (entry["Port"] as? NSNumber)?.intValue
+                ?? (entry["Port"] as? Int)
+                ?? 0
+            guard port > 0, port <= 65535 else { continue }
+            result.append(RSDService(name: name, port: UInt16(port)))
+        }
+        return result.sorted { $0.name < $1.name }
     }
 
     /// 在给定的已连接流上做一次 HTTP/2 服务发现。

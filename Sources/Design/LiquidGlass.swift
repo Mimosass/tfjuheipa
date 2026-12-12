@@ -96,16 +96,20 @@ struct SecondaryActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let systemImage {
                     Image(systemName: systemImage)
+                        // 图标固定宽度，避免不同 SF Symbol 宽度差异导致文字跳动。
+                        .frame(width: 18)
                 }
                 Text(title)
+                    .font(.subheadline)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    // 宁可缩小字号也不截断：真机截图里「删除配对」被截成「删…」。
+                    .minimumScaleFactor(0.7)
             }
             .frame(maxWidth: expands ? .infinity : nil)
-            .padding(.horizontal, expands ? 0 : 14)
+            .padding(.horizontal, expands ? 8 : 14)
             .padding(.vertical, 9)
         }
         .buttonStyle(.glass)

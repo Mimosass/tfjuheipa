@@ -317,7 +317,7 @@ final class TLSPSKTests: XCTestCase {
             (20, "bad_record_mac")
         ]
         for (code, expected) in cases {
-            let error = TLSPSKError.serverAlert(level: 2, description: code)
+            let error = TLSPSKError.serverAlert(level: 2, description: code, inbound: "test")
             let text = error.errorDescription ?? ""
             XCTAssertTrue(
                 text.contains(expected),
@@ -327,7 +327,7 @@ final class TLSPSKTests: XCTestCase {
     }
 
     func testServerAlertForUnknownCodeStillReadable() {
-        let text = TLSPSKError.serverAlert(level: 2, description: 250).errorDescription ?? ""
+        let text = TLSPSKError.serverAlert(level: 2, description: 250, inbound: "test").errorDescription ?? ""
         XCTAssertFalse(text.isEmpty, "未知 alert 也必须给出可读描述")
         XCTAssertTrue(text.contains("250"), "应包含原始数值便于排查")
     }

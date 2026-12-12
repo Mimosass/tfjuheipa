@@ -128,7 +128,7 @@ enum TLSPSKError: LocalizedError {
     /// Finished 的 verify_data 与本地计算不一致。
     case finishedMismatch(String)
     /// 对端发来 alert，附带可读名字。
-    case serverAlert(level: UInt8, description: UInt8)
+    case serverAlert(level: UInt8, description: UInt8, inbound: String)
     /// 握手完成后收到了不认识的 post-handshake 握手消息。
     case unexpectedPostHandshakeMessage(UInt8)
     /// read(max:) 的参数不是正数。
@@ -182,8 +182,8 @@ enum TLSPSKError: LocalizedError {
             return "TLS 握手顺序错误：期望 \(expected)，实际收到握手类型 \(got)"
         case .finishedMismatch(let peer):
             return "TLS \(peer)Finished 的 verify_data 与本地计算不一致（可能密钥派生或 transcript 顺序有误）"
-        case .serverAlert(let level, let description):
-            return "TLS 对端发来 alert：level=\(level) description=\(Self.alertName(description))"
+        case .serverAlert(let level, let description, let inbound):
+            return "TLS 对端发来 alert：level=\(level) description=\(Self.alertName(description))（收到 \(inbound)）"
         case .unexpectedPostHandshakeMessage(let type):
             return "TLS 握手完成后收到不支持的握手消息类型 \(type)"
         case .invalidReadSize:
@@ -868,7 +868,7 @@ final class TLSPSKClient: @unchecked Sendable {
                     closed = true
                     return nil
                 }
-                throw Self.alertError(from: record.content)
+                throw Self.alertError(from: record.content, trace: inboundTraceSummary)
             case ContentType.changeCipherSpec:
                 // 部分中间件兼容实现会插入明文 CCS，按 RFC 8446 §5 静默丢弃。
                 continue
@@ -1555,11 +1555,25 @@ final class TLSPSKClient: @unchecked Sendable {
         let content: Data
     }
 
+    /// 握手期收到的原始字节（诊断用）。
+    ///
+    /// 四轮基于推断的修复都没改变 protocol_version(70)，需要看到对端真实
+    /// 回包才能定位。alert 只有 level + description 两字节，信息量不足。
+    private var inboundTrace = Data()
+
+    /// 握手期收到的原始字节摘要（十六进制前 64 字节 + 总长），供真机回传。
+    var inboundTraceSummary: String {
+        guard !inboundTrace.isEmpty else { return "无" }
+        let head = inboundTrace.prefix(64).map { String(format: "%02x", $0) }.joined()
+        return "\(inboundTrace.count) 字节：\(head)\(inboundTrace.count > 64 ? "…" : "")"
+    }
+
     /// 读一条记录并解密。返回 nil 表示记录边界上的干净 EOF。
     private func readInboundRecord() async throws -> InboundRecord? {
         let header: Data
         do {
             header = try await reader.readExact(5)
+            inboundTrace.append(header)
         } catch let error as StreamError {
             // 干净 EOF 只会出现在记录边界；如果 buffer 里还有半条记录残留，那是被截断了。
             var isClosed = false
@@ -1590,6 +1604,7 @@ final class TLSPSKClient: @unchecked Sendable {
         let payload: Data
         do {
             payload = length == 0 ? Data() : try await reader.readExact(length)
+            inboundTrace.append(payload)
         } catch {
             throw TLSPSKError.truncatedRecord("记录体需要 \(length) 字节但被截断")
         }
@@ -1630,7 +1645,7 @@ final class TLSPSKClient: @unchecked Sendable {
             case ContentType.changeCipherSpec:
                 continue
             case ContentType.alert:
-                throw Self.alertError(from: record.content)
+                throw Self.alertError(from: record.content, trace: inboundTraceSummary)
             default:
                 throw TLSPSKError.unexpectedRecord(type: record.type, phase: "握手阶段")
             }
@@ -1744,12 +1759,12 @@ final class TLSPSKClient: @unchecked Sendable {
     // MARK: 小工具
 
     /// 把 alert 记录体转成可读错误。
-    private static func alertError(from content: Data) -> TLSPSKError {
+    private static func alertError(from content: Data, trace: String) -> TLSPSKError {
         let bytes = [UInt8](content)
         guard bytes.count >= 2 else {
             return .malformed("alert 记录只有 \(bytes.count) 字节")
         }
-        return .serverAlert(level: bytes[0], description: bytes[1])
+        return .serverAlert(level: bytes[0], description: bytes[1], inbound: trace)
     }
 
     /// 密码学安全随机。用标准库的 `SystemRandomNumberGenerator`（Darwin 上由 arc4random /

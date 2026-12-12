@@ -88,9 +88,11 @@ actor RSDCoordinator {
         let tunnelPort = try await pairing.client.createTcpListener()
         let psk = try pairing.client.preSharedKey
         log("设备分配隧道端口 \(tunnelPort)")
-        await pairing.client.close()
 
-        if flag.isCancelled { throw RSDError.cancelled }
+        if flag.isCancelled {
+            await pairing.client.close()
+            throw RSDError.cancelled
+        }
 
         let tunnel = RSDTunnelClient(
             host: pairing.host,
@@ -98,7 +100,15 @@ actor RSDCoordinator {
             preSharedKey: psk,
             pskIdentity: RSDPSKIdentity.value(for: record)
         )
-        defer { Task { await tunnel.close() } }
+        // pairing 连接必须**存活到隧道用完**：createTcpListener 分配的监听随
+        // 连接关闭而失效。源项目 src/rsd/device.ts 也是在 finally 里才 quiet(client)。
+        // 此前提前 close()，连上去的已是另一个服务——设备回 protocol_version(70)。
+        defer {
+            Task {
+                await tunnel.close()
+                await pairing.client.close()
+            }
+        }
 
         report(PreparationProgress(stage: .checking, message: "读取设备服务"))
         let services = try await tunnel.listServices(refresh: true, timeout: 10)

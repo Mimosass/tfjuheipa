@@ -42,6 +42,15 @@ extension RSDCoordinator {
     func diagnose(log: @escaping @Sendable (String) -> Void) async -> [DiagnosticStep] {
         var steps: [DiagnosticStep] = []
 
+        // 0. 构建指纹：让用户一眼确认装的是哪一版包。
+        // 之前多轮修复后用户回传的截图仍是旧包，浪费了排查时间。
+        steps.append(DiagnosticStep(
+            "build",
+            "构建版本",
+            state: .passed,
+            detail: BuildFingerprint.summary
+        ))
+
         // 1. 配对记录
         let record: PairingRecord?
         switch await pairingInfo() {
@@ -98,7 +107,7 @@ extension RSDCoordinator {
             await pairing.client.close()
             return steps
         }
-        await pairing.client.close()
+        // pairing 连接必须存活到隧道用完：监听随连接关闭而失效。
 
         // 5/6. TLS-PSK + 服务表
         let pskIdentity = RSDPSKIdentity.value(for: record)
@@ -111,7 +120,10 @@ extension RSDCoordinator {
         var services: [RSDService] = []
         do {
             services = try await tunnel.listServices(refresh: true, timeout: 10)
-            steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: .passed, detail: "握手成功"))
+            steps.append(DiagnosticStep(
+                "tls", "TLS-PSK 隧道", state: .passed,
+                detail: "握手成功（\(tunnel.negotiatedTLS)）"
+            ))
             steps.append(DiagnosticStep("services", "设备服务表", state: .passed, detail: "\(services.count) 项"))
         } catch {
             let message = error.localizedDescription
@@ -124,6 +136,7 @@ extension RSDCoordinator {
             steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: layer == "tls" ? .failed : .skipped, detail: detail))
             steps.append(DiagnosticStep("services", "设备服务表", state: .failed, detail: message))
             await tunnel.close()
+            await pairing.client.close()
             return steps
         }
 
@@ -148,6 +161,7 @@ extension RSDCoordinator {
         }
 
         await tunnel.close()
+        await pairing.client.close()
         return steps
     }
 
