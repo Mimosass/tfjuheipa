@@ -91,6 +91,32 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     ///
     /// 因此 TLS 1.2 优先；失败时回落 TLS 1.3 外部 PSK（保留那套实现，
     /// 未来设备或场景可能用到）。两条路径共享同一个 PSK。
+    /// 建立完整隧道：TLS 握手 → CDTunnel 握手。
+    ///
+    /// `createTcpListener` 分配的端口是**隧道传输层**入口，不是 RSD 服务入口：
+    /// TLS 握手之后必须先发 CDTunnel 握手包（`clientHandshakeRequest`）建立网络接口，
+    /// 然后才能在隧道之上跑 RemoteXPC。
+    ///
+    /// 真机实测：跳过这一步直接发 HTTP/2 前导，设备一个字节都不回
+    /// （抓包：发出 195 字节，收到 0 字节）。
+    private func openTunnelStream(port: UInt16, timeoutMs: Int = 8000) async throws -> (stream: TLSStream, tunnel: CDTunnelHandshake.Established) {
+        let stream = try await openTLS(port: port, timeoutMs: timeoutMs)
+        do {
+            let tunnel = try await ReliableTimeout.run(
+                seconds: 10,
+                onTimeout: { await stream.close() }
+            ) {
+                try await CDTunnelHandshake.perform(on: stream)
+            }
+            return (stream, tunnel)
+        } catch {
+            await stream.close()
+            throw RSDTunnelError.tlsHandshake(
+                "CDTunnel 握手失败：\(error.localizedDescription)"
+            )
+        }
+    }
+
     private func openTLS(port: UInt16, timeoutMs: Int = 8000) async throws -> TLSStream {
         var lastError: Error?
 
@@ -155,7 +181,7 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     /// RSD 的发现请求是 HTTP/2 `GET /`，响应体是二进制 plist（含 Services 字典）。
     func listServices(refresh: Bool = true, timeout: TimeInterval = 10) async throws -> [RSDService] {
         guard !closed else { throw RSDTunnelError.closed }
-        let stream = try await openTLS(port: tunnelPort)
+        let (stream, _) = try await openTunnelStream(port: tunnelPort)
         defer { Task { await stream.close() } }
 
         // 服务表来自 RemoteXPC 握手的 peer_info，不是 HTTP/2 请求：
