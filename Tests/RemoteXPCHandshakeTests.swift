@@ -1,0 +1,233 @@
+import XCTest
+@testable import TFRelay
+
+/// RemoteXPC 握手的测试。
+///
+/// 真机实测：用 HTTP/2 前导 + HEADERS 做服务发现时，设备接受 TLS 握手后
+/// 完全不回应（10 秒超时）。服务表实际来自 **RemoteXPC 握手**的 peer_info。
+final class RemoteXPCHandshakeTests: XCTestCase {
+
+    // MARK: - 常量
+
+    func testConstantsMatchReference() {
+        // pymobiledevice3/remote/remotexpc.py
+        XCTAssertEqual(RemoteXPCHandshake.rootChannel, 1)
+        XCTAssertEqual(RemoteXPCHandshake.replyChannel, 3)
+        XCTAssertEqual(RemoteXPCHandshake.settingsMaxConcurrentStreams, 100)
+        XCTAssertEqual(RemoteXPCHandshake.settingsInitialWindowSize, 16 * 1024 * 1024)
+        XCTAssertEqual(RemoteXPCHandshake.windowIncrement, 16 * 1024 * 1024 - 65_535)
+        XCTAssertEqual(RemoteXPCHandshake.termFlags, 0x0201)
+    }
+
+    func testXpcFlagsMatchReference() {
+        // pymobiledevice3/remote/xpc_message.py
+        XCTAssertEqual(RemoteXPCHandshake.XpcFlags.alwaysSet, 0x0000_0001)
+        XCTAssertEqual(RemoteXPCHandshake.XpcFlags.dataPresent, 0x0000_0100)
+        XCTAssertEqual(RemoteXPCHandshake.XpcFlags.wantingReply, 0x0001_0000)
+        XCTAssertEqual(RemoteXPCHandshake.XpcFlags.initHandshake, 0x0040_0000)
+    }
+
+    func testHTTP2Magic() {
+        XCTAssertEqual(
+            String(decoding: RemoteXPCHandshake.http2Magic, as: UTF8.self),
+            "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+        )
+    }
+
+    // MARK: - 帧编码
+
+    func testFrameHeaderLayout() {
+        let frame = RemoteXPCHandshake.frame(type: 0x04, flags: 0x01, streamID: 3, payload: Data([0xAA, 0xBB]))
+        XCTAssertEqual(frame.count, 9 + 2)
+        XCTAssertEqual(frame[0], 0)     // length 高字节
+        XCTAssertEqual(frame[1], 0)
+        XCTAssertEqual(frame[2], 2)     // length
+        XCTAssertEqual(frame[3], 0x04)  // type
+        XCTAssertEqual(frame[4], 0x01)  // flags
+        XCTAssertEqual(frame[8], 3)     // stream_id 低字节
+        XCTAssertEqual(frame[9], 0xAA)
+    }
+
+    /// stream_id 最高位是保留位，必须为 0。
+    func testStreamIDReservedBitCleared() {
+        let frame = RemoteXPCHandshake.frame(type: 0x00, flags: 0, streamID: 0xFFFF_FFFF, payload: Data())
+        XCTAssertEqual(frame[5], 0x7F, "最高位必须被清掉")
+    }
+
+    func testSettingsFrameEncodesEntries() {
+        let frame = RemoteXPCHandshake.settingsFrame(entries: [(0x0003, 100), (0x0004, 1024)])
+        XCTAssertEqual(frame[3], 0x04, "SETTINGS 类型")
+        XCTAssertEqual(frame[4], 0x00, "非 ACK")
+        // 每个条目 6 字节。
+        XCTAssertEqual(frame.count, 9 + 12)
+        XCTAssertEqual(frame[9], 0x00)
+        XCTAssertEqual(frame[10], 0x03)
+        XCTAssertEqual(frame[14], 0x00)
+        XCTAssertEqual(frame[15], 0x04)
+    }
+
+    func testSettingsAckHasNoEntries() {
+        let frame = RemoteXPCHandshake.settingsFrame(entries: [], ack: true)
+        XCTAssertEqual(frame.count, 9)
+        XCTAssertEqual(frame[4], 0x01, "ACK 标志")
+    }
+
+    func testWindowUpdateFrame() {
+        let frame = RemoteXPCHandshake.windowUpdateFrame(streamID: 0, increment: 0x0001_0000)
+        XCTAssertEqual(frame[3], 0x08, "WINDOW_UPDATE 类型")
+        XCTAssertEqual(frame.count, 9 + 4)
+        XCTAssertEqual(frame[9], 0x00)
+        XCTAssertEqual(frame[10], 0x01)
+    }
+
+    func testHeadersFrameCarriesEndHeaders() {
+        let frame = RemoteXPCHandshake.headersFrame(streamID: 1)
+        XCTAssertEqual(frame[3], 0x01, "HEADERS 类型")
+        XCTAssertEqual(frame[4], 0x04, "END_HEADERS")
+        XCTAssertEqual(frame.count, 9, "空 HPACK 块")
+        XCTAssertEqual(frame[8], 1)
+    }
+
+    func testDataFrameEndStreamFlag() {
+        let plain = RemoteXPCHandshake.dataFrame(streamID: 1, payload: Data([1]))
+        XCTAssertEqual(plain[4], 0x00)
+        let ended = RemoteXPCHandshake.dataFrame(streamID: 1, payload: Data([1]), endStream: true)
+        XCTAssertEqual(ended[4], 0x01, "END_STREAM")
+    }
+
+    // MARK: - XPC 外壳
+
+    func testXpcWrapperHasCorrectMagic() throws {
+        let wrapper = try RemoteXPCHandshake.xpcWrapper(flags: RemoteXPCHandshake.XpcFlags.alwaysSet)
+        XCTAssertEqual(wrapper.count, XPC.messageHeaderLength, "无 body 时只有 24 字节头")
+        let magic = try Bytes.readU32LE(wrapper, 0)
+        XCTAssertEqual(magic, XPC.messageMagic, "外壳魔数必须是 0x29b00b92")
+        let flags = try Bytes.readU32LE(wrapper, 4)
+        XCTAssertEqual(flags, RemoteXPCHandshake.XpcFlags.alwaysSet)
+    }
+
+    func testInitHandshakeWrapperFlags() throws {
+        let wrapper = try RemoteXPCHandshake.xpcWrapper(
+            flags: RemoteXPCHandshake.XpcFlags.alwaysSet | RemoteXPCHandshake.XpcFlags.initHandshake
+        )
+        let flags = try Bytes.readU32LE(wrapper, 4)
+        XCTAssertEqual(flags, 0x0040_0001)
+    }
+
+    // MARK: - peer_info 解析
+
+    func testParseServicesFromPeerInfo() throws {
+        let peerInfo: [String: Any] = [
+            "Services": [
+                "com.apple.coredevice.appservice": ["Port": 49_001],
+                "com.apple.instruments.remoteserver.DVTSecureSocketProxy": ["Port": 49_002]
+            ]
+        ]
+        let services = try RSDTunnelClient.parseServices(from: peerInfo)
+        XCTAssertEqual(services.count, 2)
+        XCTAssertEqual(services.map(\.name).sorted(), [
+            "com.apple.coredevice.appservice",
+            "com.apple.instruments.remoteserver.DVTSecureSocketProxy"
+        ])
+        XCTAssertEqual(services.first(where: { $0.name.contains("appservice") })?.port, 49_001)
+    }
+
+    func testParseServicesRejectsMissingKey() {
+        XCTAssertThrowsError(try RSDTunnelClient.parseServices(from: [:]))
+        XCTAssertThrowsError(try RSDTunnelClient.parseServices(from: ["Other": 1]))
+    }
+
+    /// 端口非法（0 或超界）的条目必须被跳过，不能让 0 端口流到后续连接。
+    func testParseServicesSkipsInvalidPorts() throws {
+        let peerInfo: [String: Any] = [
+            "Services": [
+                "zero": ["Port": 0],
+                "too-big": ["Port": 70_000],
+                "negative": ["Port": -1],
+                "valid": ["Port": 49_000]
+            ]
+        ]
+        let services = try RSDTunnelClient.parseServices(from: peerInfo)
+        XCTAssertEqual(services.count, 1)
+        XCTAssertEqual(services.first?.name, "valid")
+    }
+
+    func testParseServicesToleratesMissingPort() throws {
+        let peerInfo: [String: Any] = [
+            "Services": ["no-port": ["Properties": ["Features": []]]]
+        ]
+        XCTAssertTrue(try RSDTunnelClient.parseServices(from: peerInfo).isEmpty)
+    }
+
+    // MARK: - 帧顺序
+
+    /// Headers#3 必须在 Data#1 的 term 帧之前发出。
+    ///
+    /// 参考实现注释：「rejects with "Invalid or missing remote device connection version flags"
+    /// + xpc_connection_cancel() if Headers#3 isn't seen before Data#1's term」。
+    func testReplyChannelHeadersPrecedesTermFrame() async throws {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        let sent = stream.written
+        // 找到 REPLY_CHANNEL 的 HEADERS（stream_id=3）与 ROOT 的 term 帧。
+        let replyHeadersIndex = sent.firstIndex { data in
+            data.count >= 9 && data[3] == 0x01 && data[8] == 3
+        }
+        let termIndex = sent.firstIndex { data in
+            guard data.count >= 9, data[3] == 0x00, data[8] == 1, data.count > 9 else { return false }
+            // term 帧的 flags 字段在 XPC 外壳里，位置是 payload 的 4..8 字节。
+            guard let flags = try? Bytes.readU32LE(data, 9 + 4) else { return false }
+            return flags == RemoteXPCHandshake.termFlags
+        }
+
+        guard let replyHeadersIndex, let termIndex else {
+            return XCTFail("应当同时发出 REPLY_CHANNEL HEADERS 与 term 帧")
+        }
+        XCTAssertLessThan(
+            replyHeadersIndex, termIndex,
+            "Headers#3 必须在 Data#1 的 term 之前，否则设备会取消连接"
+        )
+    }
+
+    /// 握手必须发出 HTTP/2 前导与带两个条目的 SETTINGS。
+    func testHandshakeSendsPrefaceAndSettings() async {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        let sent = stream.written
+        XCTAssertFalse(sent.isEmpty)
+        XCTAssertTrue(
+            sent.first?.starts(with: RemoteXPCHandshake.http2Magic) ?? false,
+            "第一条必须是 HTTP/2 前导"
+        )
+        let hasSettings = sent.contains { data in
+            data.count >= 9 && data[3] == 0x04 && data[4] == 0x00
+        }
+        XCTAssertTrue(hasSettings, "必须发非 ACK 的 SETTINGS")
+    }
+
+    // MARK: - 测试流
+
+    final class RecordingStream: ByteStream, @unchecked Sendable {
+        private let lock = NSLock()
+        private var chunks: [Data] = []
+        private var all = Data()
+
+        var written: [Data] {
+            lock.lock(); defer { lock.unlock() }
+            return chunks
+        }
+
+        func read(max: Int) async throws -> Data? { nil }
+
+        func write(_ data: Data) async throws {
+            lock.lock()
+            chunks.append(data)
+            all.append(data)
+            lock.unlock()
+        }
+
+        func close() async {}
+    }
+}

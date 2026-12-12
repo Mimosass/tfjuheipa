@@ -1,0 +1,339 @@
+import Foundation
+
+/// RSD 隧道内的 RemoteXPC 握手与服务发现。
+///
+/// ## 为什么不是 HTTP/2 请求
+///
+/// 此前用「HTTP/2 前导 + 空 SETTINGS + HEADERS(:method GET /:path /)」做服务发现，
+/// 设备接受 TLS 握手后完全不回应——真机实测 10 秒超时。
+///
+/// 参考实现 `pymobiledevice3/remote/remotexpc.py` 的 `_do_handshake`：
+///
+/// > a RemoteXPC handshake against the RSD port yields `peer_info` describing every
+/// > available service and the TCP port it listens on
+///
+/// 服务表来自 **RemoteXPC 握手**，不是 HTTP 请求。
+///
+/// ## 帧序列（顺序有严格要求）
+///
+/// ```
+/// HTTP2_MAGIC
+/// SettingsFrame(MAX_CONCURRENT_STREAMS=100, INITIAL_WINDOW_SIZE=16MiB)
+/// WindowUpdateFrame(stream_id=0, increment=16MiB-65535)
+/// HeadersFrame(stream_id=1, END_HEADERS)          ← ROOT_CHANNEL
+/// HeadersFrame(stream_id=1) + DataFrame(#1)       ← send_request({})
+/// HeadersFrame(stream_id=3, END_HEADERS)          ← REPLY_CHANNEL，必须在 term 之前
+/// DataFrame(stream_id=1, XpcWrapper(flags=0x0201))
+/// DataFrame(stream_id=3, XpcWrapper(ALWAYS_SET | INIT_HANDSHAKE))
+/// ── 等对端 SettingsFrame ──
+/// SettingsFrame(ACK)
+/// ```
+///
+/// 参考实现的注释说明了顺序为什么重要：
+///
+/// > The receiving daemon validates frame ordering at the RemoteServiceDiscovery layer and
+/// > rejects with "Invalid or missing remote device connection version flags" +
+/// > xpc_connection_cancel() if Headers#3 isn't seen before Data#1's term.
+///
+/// ## 常量来源
+///
+/// 全部取自 `pymobiledevice3/remote/remotexpc.py` 与 `xpc_message.py`：
+/// `ROOT_CHANNEL = 1`、`REPLY_CHANNEL = 3`、
+/// `DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS = 100`、
+/// `DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE = 16 * 1024 * 1024`。
+enum RemoteXPCHandshake {
+
+    // MARK: - 常量
+
+    static let http2Magic = Data("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".utf8)
+    static let rootChannel: UInt32 = 1
+    static let replyChannel: UInt32 = 3
+    static let settingsMaxConcurrentStreams: UInt32 = 100
+    static let settingsInitialWindowSize: UInt32 = 16 * 1024 * 1024
+    static var windowIncrement: UInt32 { settingsInitialWindowSize - 65_535 }
+
+    /// XpcFlags（`xpc_message.py`）。
+    enum XpcFlags {
+        static let alwaysSet: UInt32 = 0x0000_0001
+        static let ping: UInt32 = 0x0000_0002
+        static let dataPresent: UInt32 = 0x0000_0100
+        static let wantingReply: UInt32 = 0x0001_0000
+        static let reply: UInt32 = 0x0002_0000
+        static let initHandshake: UInt32 = 0x0040_0000
+    }
+
+    /// 握手里的 term 帧标志（参考实现写死 0x0201）。
+    static let termFlags: UInt32 = 0x0201
+
+    enum Error: LocalizedError {
+        case streamClosed(String)
+        case unexpectedFrame(type: UInt8, phase: String)
+        case goAway(String)
+        case rstStream(String)
+        case malformed(String)
+        case noPeerInfo
+
+        var errorDescription: String? {
+            switch self {
+            case .streamClosed(let phase):
+                return "RemoteXPC 握手在\(phase)期间被对端关闭"
+            case .unexpectedFrame(let type, let phase):
+                return "RemoteXPC 在\(phase)收到意外帧类型 \(type)"
+            case .goAway(let detail):
+                return "设备发出 GOAWAY：\(detail)"
+            case .rstStream(let detail):
+                return "设备重置了流：\(detail)"
+            case .malformed(let detail):
+                return "RemoteXPC 报文不合法：\(detail)"
+            case .noPeerInfo:
+                return "RemoteXPC 握手完成但没有拿到 peer_info"
+            }
+        }
+    }
+
+    // MARK: - 帧构造
+
+    /// HTTP/2 帧头：length(3) || type(1) || flags(1) || stream_id(4)。
+    static func frame(type: UInt8, flags: UInt8, streamID: UInt32, payload: Data) -> Data {
+        var out = Data()
+        let length = payload.count
+        out.append(UInt8(truncatingIfNeeded: length >> 16))
+        out.append(UInt8(truncatingIfNeeded: length >> 8))
+        out.append(UInt8(truncatingIfNeeded: length))
+        out.append(type)
+        out.append(flags)
+        // stream_id 最高位是保留位，必须为 0。
+        let sid = streamID & 0x7FFF_FFFF
+        out.append(UInt8(truncatingIfNeeded: sid >> 24))
+        out.append(UInt8(truncatingIfNeeded: sid >> 16))
+        out.append(UInt8(truncatingIfNeeded: sid >> 8))
+        out.append(UInt8(truncatingIfNeeded: sid))
+        out.append(payload)
+        return out
+    }
+
+    /// SETTINGS 帧：每个条目 `id(2) || value(4)`。
+    static func settingsFrame(entries: [(UInt16, UInt32)], ack: Bool = false) -> Data {
+        var payload = Data()
+        for (id, value) in entries {
+            payload.append(UInt8(truncatingIfNeeded: id >> 8))
+            payload.append(UInt8(truncatingIfNeeded: id))
+            payload.append(UInt8(truncatingIfNeeded: value >> 24))
+            payload.append(UInt8(truncatingIfNeeded: value >> 16))
+            payload.append(UInt8(truncatingIfNeeded: value >> 8))
+            payload.append(UInt8(truncatingIfNeeded: value))
+        }
+        return frame(type: 0x04, flags: ack ? 0x01 : 0x00, streamID: 0, payload: payload)
+    }
+
+    static func windowUpdateFrame(streamID: UInt32, increment: UInt32) -> Data {
+        var payload = Data()
+        payload.append(UInt8(truncatingIfNeeded: increment >> 24))
+        payload.append(UInt8(truncatingIfNeeded: increment >> 16))
+        payload.append(UInt8(truncatingIfNeeded: increment >> 8))
+        payload.append(UInt8(truncatingIfNeeded: increment))
+        return frame(type: 0x08, flags: 0, streamID: streamID, payload: payload)
+    }
+
+    /// HEADERS 帧：空 HPACK 块，只带 END_HEADERS。
+    static func headersFrame(streamID: UInt32, endHeaders: Bool = true) -> Data {
+        frame(type: 0x01, flags: endHeaders ? 0x04 : 0x00, streamID: streamID, payload: Data())
+    }
+
+    static func dataFrame(streamID: UInt32, payload: Data, endStream: Bool = false) -> Data {
+        frame(type: 0x00, flags: endStream ? 0x01 : 0x00, streamID: streamID, payload: payload)
+    }
+
+    /// XPC 消息外壳（24 字节头 + 可选对象体）。
+    static func xpcWrapper(flags: UInt32, messageID: UInt64 = 0, body: XpcValue? = nil) throws -> Data {
+        try encodeXpcMessage(flags, messageID, body)
+    }
+
+    // MARK: - 握手
+
+    /// 执行握手并返回 peer_info。
+    ///
+    /// - Parameters:
+    ///   - stream: 已完成 TLS 握手的隧道流。
+    ///   - timeout: 单帧等待期限（秒）。
+    @discardableResult
+    static func perform(
+        on stream: ByteStream,
+        timeout: TimeInterval = 10
+    ) async throws -> [String: Any] {
+        let reader = BufferedReader(stream)
+
+        // 1. 前导 + SETTINGS + WINDOW_UPDATE + Headers#1
+        try await writeAll(stream, http2Magic)
+        try await writeAll(stream, settingsFrame(entries: [
+            (0x0003, settingsMaxConcurrentStreams),  // MAX_CONCURRENT_STREAMS
+            (0x0004, settingsInitialWindowSize)      // INITIAL_WINDOW_SIZE
+        ]))
+        try await writeAll(stream, windowUpdateFrame(streamID: 0, increment: windowIncrement))
+        try await writeAll(stream, headersFrame(streamID: rootChannel))
+
+        // 2. send_request({})：Headers#1 + Data#1
+        try await writeAll(stream, headersFrame(streamID: rootChannel, endHeaders: true))
+        let initWrapper = try xpcWrapper(
+            flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
+            messageID: 0,
+            body: .dictionary([])
+        )
+        try await writeAll(stream, dataFrame(streamID: rootChannel, payload: initWrapper))
+
+        // 3. Headers#3 必须在 Data#1 的 term 之前——设备按顺序校验。
+        try await writeAll(stream, headersFrame(streamID: replyChannel))
+
+        // 4. Data#1(term) + Data#3(INIT_HANDSHAKE)
+        try await writeAll(stream, dataFrame(
+            streamID: rootChannel,
+            payload: try xpcWrapper(flags: termFlags)
+        ))
+        try await writeAll(stream, dataFrame(
+            streamID: replyChannel,
+            payload: try xpcWrapper(flags: XpcFlags.alwaysSet | XpcFlags.initHandshake)
+        ))
+
+        // 5. 等对端 SETTINGS，其间可能先到 WINDOW_UPDATE。
+        while true {
+            let frame = try await readFrame(reader: reader)
+            switch frame.type {
+            case 0x04:  // SETTINGS
+                if frame.flags & 0x01 == 0 {
+                    try await writeAll(stream, settingsFrame(entries: [], ack: true))
+                }
+                // 握手阶段完成，继续读 peer_info。
+                return try await readPeerInfo(reader: reader, stream: stream)
+            case 0x08, 0x00, 0x01:  // WINDOW_UPDATE / DATA / HEADERS：记录后继续等
+                continue
+            case 0x07:  // GOAWAY
+                throw Error.goAway(frame.payload.isEmpty ? "无详情" : String(decoding: frame.payload, as: UTF8.self))
+            case 0x03:  // RST_STREAM
+                throw Error.rstStream("握手期间")
+            default:
+                continue
+            }
+        }
+    }
+
+    /// 读 peer_info：对端在 REPLY_CHANNEL 上回 XPC 字典。
+    private static func readPeerInfo(reader: BufferedReader, stream: ByteStream) async throws -> [String: Any] {
+        var collected = Data()
+        for _ in 0 ..< 64 {
+            let frame = try await readFrame(reader: reader)
+            switch frame.type {
+            case 0x00:  // DATA
+                collected.append(frame.payload)
+                if frame.flags & 0x01 != 0 { break }
+                // 尝试解析：peer_info 可能跨多条记录。
+                if let info = try? decodePeerInfo(collected) { return info }
+            case 0x04:  // SETTINGS
+                if frame.flags & 0x01 == 0 {
+                    try await writeAll(stream, settingsFrame(entries: [], ack: true))
+                }
+            case 0x07:
+                throw Error.goAway(String(decoding: frame.payload, as: UTF8.self))
+            case 0x03:
+                throw Error.rstStream("读取 peer_info 期间")
+            default:
+                continue
+            }
+        }
+        if let info = try? decodePeerInfo(collected) { return info }
+        throw Error.noPeerInfo
+    }
+
+    /// 从累积的 DATA 里解出 peer_info。
+    ///
+    /// 外壳是 24 字节 XPC 头；对象体是 OPACK 字典（peer_info 用的不是 XPC 对象树，
+    /// 而是 `peer_info` 键下的字典）。
+    static func decodePeerInfo(_ data: Data) throws -> [String: Any] {
+        guard data.count >= XPC.messageHeaderLength else {
+            throw Error.malformed("数据只有 \(data.count) 字节，不足 24 字节外壳")
+        }
+        let magic = try Bytes.readU32LE(data, 0)
+        guard magic == XPC.messageMagic else {
+            throw Error.malformed("外壳魔数 0x\(String(format: "%08x", magic)) 不是 XPC 消息")
+        }
+        let bodyLength = Int(try Bytes.readU64LE(data, 8))
+        guard bodyLength >= 0, XPC.messageHeaderLength + bodyLength <= data.count else {
+            throw Error.malformed("外壳声明 body \(bodyLength) 字节，实际只有 \(data.count - XPC.messageHeaderLength)")
+        }
+        let body = data.subdata(in: data.startIndex + XPC.messageHeaderLength ..< data.startIndex + XPC.messageHeaderLength + bodyLength)
+        guard !body.isEmpty else { throw Error.malformed("外壳没有 body") }
+
+        // 对象体：magic(4) + version(4) + 对象树，由 decodeXpcObject 整体解析。
+        let value = try decodeXpcObject(body)
+        guard let dict = xpcDictionary(value) else {
+            throw Error.malformed("peer_info 不是字典")
+        }
+        // 设备把服务表放在 peer_info.services 下。
+        if let nested = dict["peer_info"] as? [String: Any] { return nested }
+        return dict
+    }
+
+    /// 把 XpcValue 字典转成 `[String: Any]`。
+    private static func xpcDictionary(_ value: XpcValue) -> [String: Any]? {
+        guard case .dictionary(let entries) = value else { return nil }
+        var out: [String: Any] = [:]
+        for (key, item) in entries {
+            out[key] = xpcAny(item)
+        }
+        return out
+    }
+
+    private static func xpcAny(_ value: XpcValue) -> Any {
+        switch value {
+        case .dictionary(let entries):
+            var out: [String: Any] = [:]
+            for (key, item) in entries { out[key] = xpcAny(item) }
+            return out
+        case .array(let items):
+            return items.map { xpcAny($0) }
+        case .string(let text):
+            return text
+        case .int64(let number):
+            return number
+        case .uint64(let number):
+            return number.value
+        case .double(let number):
+            return number.value
+        case .bool(let flag):
+            return flag
+        case .data(let blob):
+            return blob
+        case .uuid(let blob):
+            return blob.bytes
+        case .fileTransfer(let transfer):
+            return transfer
+        case .null:
+            return NSNull()
+        }
+    }
+
+    // MARK: - 帧读取
+
+    struct Frame {
+        let type: UInt8
+        let flags: UInt8
+        let streamID: UInt32
+        let payload: Data
+    }
+
+    static func readFrame(reader: BufferedReader) async throws -> Frame {
+        let header = try await reader.readExact(9)
+        let base = header.startIndex
+        let length = (Int(header[base]) << 16) | (Int(header[base + 1]) << 8) | Int(header[base + 2])
+        let type = header[base + 3]
+        let flags = header[base + 4]
+        let streamID = (UInt32(header[base + 5]) << 24)
+            | (UInt32(header[base + 6]) << 16)
+            | (UInt32(header[base + 7]) << 8)
+            | UInt32(header[base + 8])
+        guard length <= 1_048_576 else {
+            throw Error.malformed("帧长度 \(length) 超过 1 MiB")
+        }
+        let payload = length == 0 ? Data() : try await reader.readExact(length)
+        return Frame(type: type, flags: flags, streamID: streamID, payload: payload)
+    }
+}

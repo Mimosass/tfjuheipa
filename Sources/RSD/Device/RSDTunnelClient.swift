@@ -158,16 +158,34 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
         let stream = try await openTLS(port: tunnelPort)
         defer { Task { await stream.close() } }
 
-        // 整段服务发现必须有硬期限：真机实测握手成功后卡在这里不动——
-        // discoveryRequest 里的 deadline 只在每轮循环开头检查，而
-        // reader.readExact(9) 是阻塞的，设备不回应就永久挂住，超时形同虚设。
-        let body = try await ReliableTimeout.run(
+        // 服务表来自 RemoteXPC 握手的 peer_info，不是 HTTP/2 请求：
+        // 真机实测用 HTTP 前导 + HEADERS 时设备完全不回应（10 秒超时）。
+        let peerInfo = try await ReliableTimeout.run(
             seconds: timeout,
             onTimeout: { await stream.close() }
         ) {
-            try await Self.discoveryRequest(client: stream, timeout: timeout)
+            try await RemoteXPCHandshake.perform(on: stream)
         }
-        return try Self.parseServices(body)
+        return try Self.parseServices(from: peerInfo)
+    }
+
+    /// 从 peer_info 解析服务表。
+    ///
+    /// 结构：`peer_info.Services[name].Port`（参考实现 `_require_peer_info()["Services"][name]`）。
+    static func parseServices(from peerInfo: [String: Any]) throws -> [RSDService] {
+        guard let services = peerInfo["Services"] as? [String: Any] else {
+            throw RSDTunnelError.malformedResponse("peer_info 里没有 Services 键")
+        }
+        var result: [RSDService] = []
+        for (name, value) in services {
+            guard let entry = value as? [String: Any] else { continue }
+            let port = (entry["Port"] as? NSNumber)?.intValue
+                ?? (entry["Port"] as? Int)
+                ?? 0
+            guard port > 0, port <= 65535 else { continue }
+            result.append(RSDService(name: name, port: UInt16(port)))
+        }
+        return result.sorted { $0.name < $1.name }
     }
 
     /// 在给定的已连接流上做一次 HTTP/2 服务发现。
