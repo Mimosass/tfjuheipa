@@ -77,6 +77,7 @@ enum RemoteXPCHandshake {
         case rstStream(String)
         case malformed(String)
         case noPeerInfo
+        case allVariantsFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -92,6 +93,8 @@ enum RemoteXPCHandshake {
                 return "RemoteXPC 报文不合法：\(detail)"
             case .noPeerInfo:
                 return "RemoteXPC 握手完成但没有拿到 peer_info"
+            case .allVariantsFailed(let detail):
+                return "8 种握手组合都没拿到服务表：\(detail)"
             }
         }
     }
@@ -196,6 +199,105 @@ enum RemoteXPCHandshake {
         receivedTrace = Data()
     }
 
+    // MARK: - 握手变体
+
+    /// 设备握手的可调维度。
+    ///
+    /// 真机反复只回空字典 ack（条目数=0），多轮单点修改都未命中。
+    /// 与其一版一版试，不如一次把组合跑完，屏幕上直接列出每个变体的结果。
+    struct Variant {
+        let name: String
+        /// 带内容的握手用奇数 id；空握手消息才用 0。
+        let messageID: UInt64
+        /// 是否带完整身份（`send_device_handshake`）；false 时发空字典。
+        let withIdentity: Bool
+        /// 是否额外带 `WANTING_REPLY` 标志。
+        let wantingReply: Bool
+        /// `RemoteXPCVersionFlags`；nil 表示不带 Properties。
+        let versionFlags: UInt64?
+        /// `MessagingProtocolVersion`。
+        let protocolVersion: UInt64
+        /// 是否在握手后再发一次 `send_request({})` 触发回复。
+        let followUpEmptyRequest: Bool
+    }
+
+    /// 待试组合：覆盖 message_id 奇偶、身份有无、reply 标志、版本号。
+    static let variants: [Variant] = [
+        Variant(name: "id1+身份+flags6+v7", messageID: 1, withIdentity: true, wantingReply: false,
+                versionFlags: 0x0100_0000_0000_0006, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+身份+flags6+v7+要回复", messageID: 1, withIdentity: true, wantingReply: true,
+                versionFlags: 0x0100_0000_0000_0006, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+身份+flags0+v7", messageID: 1, withIdentity: true, wantingReply: false,
+                versionFlags: 0, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+身份+无Properties+v7", messageID: 1, withIdentity: true, wantingReply: false,
+                versionFlags: nil, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+身份+flags6+v6", messageID: 1, withIdentity: true, wantingReply: false,
+                versionFlags: 0x0100_0000_0000_0006, protocolVersion: 6, followUpEmptyRequest: false),
+        Variant(name: "id3+身份+flags6+v7", messageID: 3, withIdentity: true, wantingReply: false,
+                versionFlags: 0x0100_0000_0000_0006, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+空字典+要回复", messageID: 1, withIdentity: false, wantingReply: true,
+                versionFlags: nil, protocolVersion: 7, followUpEmptyRequest: false),
+        Variant(name: "id1+身份+flags6+v7+追加空请求", messageID: 1, withIdentity: true, wantingReply: false,
+                versionFlags: 0x0100_0000_0000_0006, protocolVersion: 7, followUpEmptyRequest: true)
+    ]
+
+    /// 单个变体的尝试结果（自检卡片逐条显示）。
+    struct Attempt {
+        let name: String
+        let outcome: String
+        let succeeded: Bool
+    }
+
+    /// 逐个尝试所有变体，返回第一个成功的 peer_info 与全部尝试记录。
+    ///
+    /// 每个变体用**独立的 TCP 连接**（隧道内可多次建连），互不污染。
+    static func performTryingVariants(
+        makeStream: @Sendable () async throws -> ByteStream,
+        timeout: TimeInterval = 4,
+        onAttempt: @Sendable (Attempt) -> Void = { _ in }
+    ) async throws -> (peerInfo: [String: Any], attempts: [Attempt]) {
+        var attempts: [Attempt] = []
+        var lastError: (any Swift.Error)?
+
+        for variant in variants {
+            do {
+                let stream = try await makeStream()
+                defer { Task { await stream.close() } }
+                let info = try await perform(on: stream, timeout: timeout, variant: variant)
+                if info["Services"] != nil || !info.isEmpty {
+                    let attempt = Attempt(
+                        name: variant.name,
+                        outcome: "成功，\(info.count) 个条目，Services=\(info["Services"] != nil ? "有" : "无")",
+                        succeeded: true
+                    )
+                    attempts.append(attempt)
+                    onAttempt(attempt)
+                    return (info, attempts)
+                }
+                let attempt = Attempt(
+                    name: variant.name,
+                    outcome: "回空字典（\(info.count) 个条目）",
+                    succeeded: false
+                )
+                attempts.append(attempt)
+                onAttempt(attempt)
+            } catch {
+                lastError = error
+                let attempt = Attempt(
+                    name: variant.name,
+                    outcome: error.localizedDescription.prefix(90).description,
+                    succeeded: false
+                )
+                attempts.append(attempt)
+                onAttempt(attempt)
+            }
+        }
+        throw Error.allVariantsFailed(
+            attempts.map { "\($0.name)：\($0.outcome)" }.joined(separator: "；")
+                + (lastError.map { "；最后错误：\($0.localizedDescription)" } ?? "")
+        )
+    }
+
     /// 执行握手并返回 peer_info。
     ///
     /// - Parameters:
@@ -204,7 +306,8 @@ enum RemoteXPCHandshake {
     @discardableResult
     static func perform(
         on stream: ByteStream,
-        timeout: TimeInterval = 10
+        timeout: TimeInterval = 10,
+        variant: Variant = variants[0]
     ) async throws -> [String: Any] {
         resetTrace()
         let recording = RecordingStream(stream)
@@ -240,16 +343,23 @@ enum RemoteXPCHandshake {
         //
         // 此前发的是空字典 {}——设备在没有身份的情况下回默认响应，拿不到服务表。
         // 真机实测：收到 180 字节、含多个 XPC 外壳，但解析出的 peer_info 是空字典。
-        let handshakeBody = XpcValue.dictionary([
-            (key: "MessageType", value: .string("Handshake")),
-            (key: "MessagingProtocolVersion", value: .uint64(XpcUInt64(messagingProtocolVersion))),
-            (key: "UUID", value: .uuid(XpcUuid(handshakeUUID()))),
-            (key: "Properties", value: .dictionary([
-                (key: "RemoteXPCVersionFlags", value: .uint64(XpcUInt64(remoteXPCVersionFlags))),
-                (key: "SensitivePropertiesVisible", value: .bool(true))
-            ])),
-            (key: "Services", value: .dictionary([]))
-        ])
+        let handshakeBody: XpcValue
+        if variant.withIdentity {
+            var properties: [(key: String, value: XpcValue)] = []
+            if let flags = variant.versionFlags {
+                properties.append((key: "RemoteXPCVersionFlags", value: .uint64(XpcUInt64(flags))))
+            }
+            properties.append((key: "SensitivePropertiesVisible", value: .bool(true)))
+            handshakeBody = .dictionary([
+                (key: "MessageType", value: .string("Handshake")),
+                (key: "MessagingProtocolVersion", value: .uint64(XpcUInt64(variant.protocolVersion))),
+                (key: "UUID", value: .uuid(XpcUuid(handshakeUUID()))),
+                (key: "Properties", value: .dictionary(properties)),
+                (key: "Services", value: .dictionary([]))
+            ])
+        } else {
+            handshakeBody = .dictionary([])
+        }
         // message_id 必须是**奇数**。
         //
         // 参考实现 send_request 的注释：
@@ -260,12 +370,24 @@ enum RemoteXPCHandshake {
         //
         // 真机实测：用 message_id=0 发带内容的握手，设备只回了一个空字典 ack
         // （条目数=0）就不再回应——正是这个症状。
+        var wrapperFlags = XpcFlags.alwaysSet | XpcFlags.dataPresent
+        if variant.wantingReply { wrapperFlags |= XpcFlags.wantingReply }
         let initWrapper = try xpcWrapper(
-            flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
-            messageID: 1,
+            flags: wrapperFlags,
+            messageID: variant.messageID,
             body: handshakeBody
         )
         try await writeAll(stream, dataFrame(streamID: rootChannel, payload: initWrapper))
+
+        // 可选：追加一次空请求触发设备回复。
+        if variant.followUpEmptyRequest {
+            let followUp = try xpcWrapper(
+                flags: XpcFlags.alwaysSet | XpcFlags.dataPresent | XpcFlags.wantingReply,
+                messageID: variant.messageID + 2,
+                body: .dictionary([])
+            )
+            try await writeAll(stream, dataFrame(streamID: rootChannel, payload: followUp))
+        }
 
         // 3. Headers#3 必须在 Data#1 的 term 之前——设备按顺序校验。
         try await writeAll(stream, headersFrame(streamID: replyChannel))

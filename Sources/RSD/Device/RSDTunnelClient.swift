@@ -231,31 +231,54 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     /// RSD 的发现请求是 HTTP/2 `GET /`，响应体是二进制 plist（含 Services 字典）。
     func listServices(refresh: Bool = true, timeout: TimeInterval = 10) async throws -> [RSDService] {
         guard !closed else { throw RSDTunnelError.closed }
-        let (stream, stack, established) = try await openTunnelStream(port: tunnelPort)
+
+        // 先建一次隧道拿到 CDTunnel 参数；之后每个握手变体各建一条独立 TCP 连接，
+        // 互不污染（隧道内可以多次建连）。
+        let (firstStream, firstStack, established) = try await openTunnelStream(port: tunnelPort)
         lock.lock()
         negotiatedTLS = "TLS 1.2 PSK + CDTunnel(\(established.address)) + TCP"
         lock.unlock()
+
+        let serverAddress = established.raw["serverAddress"] as? String ?? ""
+        let serverRSDPort = Self.uint16(established.raw["serverRSDPort"]) ?? 0
+        let localAddress = established.address
+
+        // 逐个尝试握手组合；每个变体一条新的 TCP 连接。
+        var attempts: [RemoteXPCHandshake.Attempt] = []
         defer {
             Task {
-                await stack.close()
-                await stream.close()
+                await firstStack.close()
+                await firstStream.close()
             }
         }
-
-        // 服务表来自 RemoteXPC 握手的 peer_info，跑在隧道内的 TCP 连接上。
         do {
-            let peerInfo = try await ReliableTimeout.run(
-                seconds: timeout,
-                onTimeout: { await stream.close() }
-            ) {
-                try await RemoteXPCHandshake.perform(on: TunnelTCPStream(stack: stack))
-            }
-            return try Self.parseServices(from: peerInfo)
+            let result = try await RemoteXPCHandshake.performTryingVariants(
+                makeStream: { [weak self] in
+                    guard let self else { throw RSDTunnelError.closed }
+                    // 每条连接复用已建立的 TLS + CDTunnel，在其上新建 TCP。
+                    let stack = try TunnelTCPStack(
+                        stream: firstStream,
+                        configuration: .init(
+                            localAddress: localAddress,
+                            remoteAddress: serverAddress,
+                            remotePort: serverRSDPort
+                        )
+                    )
+                    try await stack.connect()
+                    return TunnelTCPStream(stack: stack)
+                },
+                timeout: 3,
+                onAttempt: { attempt in
+                    attempts.append(attempt)
+                }
+            )
+            return try Self.parseServices(from: result.peerInfo)
         } catch {
-            // 失败时带上握手字节摘要：设备到底收到了什么、回了什么。
+            let tried = attempts.map { "\($0.name)→\($0.outcome)" }.joined(separator: "；")
             throw RSDTunnelError.malformedResponse(
-                "\(error.localizedDescription)（\(RemoteXPCHandshake.traceSummary)；"
-                    + "CDTunnel 响应：\(tunnelResponseSummary)）"
+                "\(error.localizedDescription)"
+                    + "（逐个尝试：\(tried.isEmpty ? "无" : tried)"
+                    + "；CDTunnel：\(tunnelResponseSummary)）"
             )
         }
     }
