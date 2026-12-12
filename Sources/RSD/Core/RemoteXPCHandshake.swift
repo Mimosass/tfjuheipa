@@ -190,7 +190,15 @@ enum RemoteXPCHandshake {
         let stream = recording
         let reader = BufferedReader(stream)
 
-        // 1. 前导 + SETTINGS + WINDOW_UPDATE + Headers#1
+        // 1. 前导 + SETTINGS + WINDOW_UPDATE + Headers#1（**只发一次**）
+        //
+        // 参考实现的帧序列：
+        //   HeadersFrame(ROOT_CHANNEL, END_HEADERS)
+        //   send_request({})            ← 只发 DATA 帧
+        //   HeadersFrame(REPLY_CHANNEL, END_HEADERS)
+        //
+        // 此前多发了一个空的 HeadersFrame(ROOT_CHANNEL)，设备状态机错位、
+        // 一个字节都不回（真机实测：发出 204 字节，收到 0 字节）。
         try await writeAll(stream, http2Magic)
         try await writeAll(stream, settingsFrame(entries: [
             (0x0003, settingsMaxConcurrentStreams),  // MAX_CONCURRENT_STREAMS
@@ -199,8 +207,7 @@ enum RemoteXPCHandshake {
         try await writeAll(stream, windowUpdateFrame(streamID: 0, increment: windowIncrement))
         try await writeAll(stream, headersFrame(streamID: rootChannel))
 
-        // 2. send_request({})：Headers#1 + Data#1
-        try await writeAll(stream, headersFrame(streamID: rootChannel, endHeaders: true))
+        // 2. send_request({})：只有 Data#1
         let initWrapper = try xpcWrapper(
             flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
             messageID: 0,

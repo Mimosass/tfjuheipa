@@ -207,6 +207,55 @@ final class RemoteXPCHandshakeTests: XCTestCase {
         XCTAssertTrue(hasSettings, "必须发非 ACK 的 SETTINGS")
     }
 
+    /// ROOT_CHANNEL 的 HEADERS 只能发**一次**。
+    ///
+    /// 参考实现：HeadersFrame(ROOT) → send_request({})（只有 DATA）→ HeadersFrame(REPLY)。
+    /// 此前多发了一个空 HEADERS#1，设备状态机错位、一个字节都不回
+    /// （真机实测：发出 204 字节，收到 0 字节）。
+    func testRootChannelHeadersSentExactlyOnce() async {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        let rootHeaders = stream.written.filter { data in
+            data.count >= 9 && data[3] == 0x01 && data[8] == 1
+        }
+        XCTAssertEqual(
+            rootHeaders.count, 1,
+            "ROOT_CHANNEL 的 HEADERS 必须只发一次，实际 \(rootHeaders.count) 次"
+        )
+    }
+
+    /// 完整的帧序列必须与参考实现一致。
+    func testFrameSequenceMatchesReference() async {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        // 前导之后的帧类型序列。
+        var types: [String] = []
+        for chunk in stream.written.dropFirst() {
+            var p = 0
+            while p + 9 <= chunk.count {
+                let base = chunk.startIndex + p
+                let length = (Int(chunk[base]) << 16) | (Int(chunk[base + 1]) << 8) | Int(chunk[base + 2])
+                let type = chunk[base + 3]
+                let sid = (UInt32(chunk[base + 5]) << 24) | (UInt32(chunk[base + 6]) << 16)
+                    | (UInt32(chunk[base + 7]) << 8) | UInt32(chunk[base + 8])
+                types.append("\(type)@\(sid)")
+                p += 9 + length
+            }
+        }
+        XCTAssertEqual(
+            types,
+            ["4@0", "8@0", "1@1", "0@1", "1@3", "0@1", "0@3"],
+            """
+            帧序列必须与参考实现一致：
+            SETTINGS@0 → WINDOW_UPDATE@0 → HEADERS@1 → DATA@1 →
+            HEADERS@3 → DATA@1(term) → DATA@3(INIT_HANDSHAKE)
+            实际：\(types)
+            """
+        )
+    }
+
     // MARK: - 测试流
 
     final class RecordingStream: ByteStream, @unchecked Sendable {
