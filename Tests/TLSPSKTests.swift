@@ -200,44 +200,69 @@ final class TLSPSKTests: XCTestCase {
         }
     }
 
-    /// 握手期必须接受 0x0301 的记录头。
+    /// 接收方必须**完全忽略** legacy_record_version（RFC 8446 §5.1）。
     ///
-    /// RFC 8446 §5.1：legacy_record_version「MUST be ignored for all purposes」，
-    /// 对端为兼容老中间件会发 0x0301。真机实测设备就是这样回的，
-    /// 此前一律要求 0x0303 会让握手直接失败。
-    func testAcceptsLegacyRecordVersionDuringHandshake() async {
-        // type=22(handshake), version=0x0301, length=4：内容不是合法 ServerHello，
-        // 但必须先通过版本校验才会走到后续解析——所以预期错误不是 badRecordVersion。
-        let stream = TestStream(Data([22, 0x03, 0x01, 0x00, 0x04, 0, 0, 0, 0]))
-        let subject = client(stream)
-        do {
-            try await subject.handshake()
-            XCTFail("内容不是合法 ServerHello，应当在后续解析失败")
-        } catch let error as TLSPSKError {
-            if case .badRecordVersion = error {
-                XCTFail("握手期必须接受 0x0301（RFC 8446 §5.1 要求忽略该字段）")
+    /// 规范原句：「This field is deprecated and MUST be ignored for all
+    /// purposes」——任何取值都不得影响接受或拒绝结果。用白名单放行
+    /// 0x0301/0x0303 仍是近似实现，这里对多个取值逐一验证。
+    func testIgnoresRecordVersionEntirely() async {
+        // type=22(handshake), length=4：内容不是合法 ServerHello，
+        // 所以预期错误来自后续解析，而不是版本校验。
+        for version: UInt16 in [0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0xFFFF] {
+            let high = UInt8(truncatingIfNeeded: version >> 8)
+            let low = UInt8(truncatingIfNeeded: version)
+            let stream = TestStream(Data([22, high, low, 0x00, 0x04, 0, 0, 0, 0]))
+            let subject = client(stream)
+            do {
+                try await subject.handshake()
+                XCTFail("内容不是合法 ServerHello，应当在后续解析失败（版本 0x\(String(format: "%04x", version))）")
+            } catch let error as TLSPSKError {
+                if case .badRecordVersion = error {
+                    XCTFail("必须忽略记录版本 0x\(String(format: "%04x", version))（RFC 8446 §5.1）")
+                }
+                // 其他 TLSPSKError 是预期的：版本校验不再参与。
+            } catch {
+                // 非 TLSPSKError 同样说明版本没有拦截。
             }
-            // 其他错误是预期的：版本校验已通过。
-        } catch {
-            // 非 TLSPSKError 也说明版本校验没拦住。
         }
     }
 
-    /// 握手期仍拒绝既非 0x0301 也非 0x0303 的版本。
-    func testStillRejectsUnknownRecordVersionDuringHandshake() async {
-        // 0x0302：既不是 TLS 1.0 也不是 TLS 1.2，必须拒绝。
-        let stream = TestStream(Data([22, 0x03, 0x02, 0x00, 0x04, 0, 0, 0, 0]))
+    /// 初始 ClientHello 的记录版本必须是 0x0301（§5.1 SHOULD）。
+    func testInitialClientHelloUsesLegacyRecordVersion() async {
+        // 抓取握手发出的第一条记录头。
+        let stream = TestStream(Data())
         let subject = client(stream)
-        do {
-            try await subject.handshake()
-            XCTFail("0x0302 应当被拒绝")
-        } catch let error as TLSPSKError {
-            guard case .badRecordVersion = error else {
-                return XCTFail("应当是 badRecordVersion，实际 \(error)")
-            }
-        } catch {
-            XCTFail("意外错误：\(error)")
+        // 握手会失败（对端无响应），但已发出的字节应留在 stream 里。
+        _ = try? await subject.handshake()
+
+        let sent = stream.written
+        guard sent.count >= 3 else {
+            return XCTFail("应当已发出 ClientHello 记录头，实际 \(sent.count) 字节")
         }
+        XCTAssertEqual(sent[0], 22, "第一条记录应是 handshake")
+        let version = UInt16(sent[1]) << 8 | UInt16(sent[2])
+        XCTAssertEqual(
+            version, 0x0301,
+            "初始 ClientHello 的记录版本应为 0x0301（RFC 8446 §5.1 SHOULD），实际 0x\(String(format: "%04x", version))"
+        )
+    }
+
+    /// ClientHello 里的 legacy_version 字段仍必须是 0x0303（§4.1.2 MUST）。
+    func testClientHelloLegacyVersionFieldIs0303() async {
+        let stream = TestStream(Data())
+        let subject = client(stream)
+        _ = try? await subject.handshake()
+
+        let sent = stream.written
+        // 记录头 5 字节 + 握手头 4 字节，之后就是 ClientHello body 的 legacy_version。
+        guard sent.count >= 11 else {
+            return XCTFail("ClientHello 太短：\(sent.count) 字节")
+        }
+        let legacyVersion = UInt16(sent[9]) << 8 | UInt16(sent[10])
+        XCTAssertEqual(
+            legacyVersion, 0x0303,
+            "ClientHello.legacy_version 必须 0x0303（§4.1.2），实际 0x\(String(format: "%04x", legacyVersion))"
+        )
     }
 
     func testRejectsRecordOverflow() async {
