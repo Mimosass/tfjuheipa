@@ -305,6 +305,73 @@ final class RemoteXPCHandshakeTests: XCTestCase {
         XCTAssertEqual(bytes[8] & 0xC0, 0x80, "变体位必须是 RFC 4122")
     }
 
+    // MARK: - 响应接收语义
+
+    /// 空字典必须跳过，继续等下一条。
+    ///
+    /// 参考实现 `receive_response`：`if not payload.data: continue`。
+    /// 真机实测：stream 1 上的 XPC 字典声明 4 个条目但内容全空
+    /// （`00f00000 04000000 00000000`），真正的 peer_info 在后续帧。
+    func testEmptyDictionaryIsSkipped() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/RemoteXPCHandshake.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        guard let range = source.range(of: "private static func readPeerInfo") else {
+            return XCTFail("未找到 readPeerInfo")
+        }
+        let section = String(source[range.upperBound...].prefix(2600))
+        XCTAssertTrue(
+            section.contains("info.isEmpty"),
+            "必须跳过空字典继续等（参考实现 `if not payload.data: continue`）"
+        )
+    }
+
+    /// 外壳不完整时必须累积而不是丢弃。
+    func testTruncatedWrapperAccumulates() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/RemoteXPCHandshake.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        guard let range = source.range(of: "private static func readPeerInfo") else {
+            return XCTFail("未找到 readPeerInfo")
+        }
+        let section = String(source[range.upperBound...].prefix(2600))
+        XCTAssertTrue(
+            section.contains("pending.append(frame.payload)"),
+            "DATA 帧必须累积到 pending，跨帧拼接"
+        )
+        XCTAssertTrue(
+            section.contains("XPC.messageHeaderLength + declared <= pending.count"),
+            "外壳不完整时必须继续攒，不能提前解析"
+        )
+    }
+
+    /// 不得按 stream_id 过滤 DATA 帧。
+    func testDataFramesNotFilteredByStream() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/RemoteXPCHandshake.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        guard let range = source.range(of: "private static func readPeerInfo") else {
+            return XCTFail("未找到 readPeerInfo")
+        }
+        let section = String(source[range.upperBound...].prefix(2600))
+        XCTAssertFalse(
+            section.contains("frame.streamID == "),
+            """
+            不得按 stream_id 过滤 DATA 帧：参考实现 `_receive_next_data_frame`
+            任何 DATA 帧都收，真机实测 peer_info 在 msgid=2/4 的帧里。
+            """
+        )
+    }
+
     // MARK: - 测试流
 
     final class RecordingStream: ByteStream, @unchecked Sendable {

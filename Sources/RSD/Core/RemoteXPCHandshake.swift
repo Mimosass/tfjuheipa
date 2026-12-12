@@ -299,19 +299,41 @@ enum RemoteXPCHandshake {
     /// peer_info 跨多条 DATA 帧。必须在 **END_STREAM** 之后才解析，
     /// 否则拿到的是半截字典（实测解析出空字典，报「没有 Services 键」）。
     private static func readPeerInfo(reader: BufferedReader, stream: ByteStream) async throws -> [String: Any] {
-        var collected = Data()
-        var streamEnded = false
-        var sawData = false
+        // 参考实现 `receive_response` 的三条规则：
+        //   1. 任何 DATA 帧都收——不按 stream_id 过滤
+        //   2. 外壳解析遇到 TruncatedDataError 时把数据攒进 _previous_frame_data 继续收
+        //   3. 空字典（payload.data 为空）跳过，继续等下一条
+        //
+        // 真机实测：stream 1 上的 XPC 字典声明 4 个条目但内容全空
+        // （00f00000 04000000 00000000），真正的 peer_info 在 msgid=2 / msgid=4 的帧里。
+        // 旧实现只累积 stream 1 且不跨帧拼接，拿到的是空字典。
+        var pending = Data()
 
-        for _ in 0 ..< 256 {
-            if streamEnded { break }
+        for _ in 0 ..< 512 {
             let frame = try await readFrame(reader: reader)
             switch frame.type {
             case 0x00:  // DATA
-                sawData = true
-                collected.append(frame.payload)
-                // END_STREAM (0x01)：peer_info 收全了。
-                if frame.flags & 0x01 != 0 { streamEnded = true }
+                pending.append(frame.payload)
+                // 外壳不完整就继续攒（对应参考实现的 TruncatedDataError 分支）。
+                guard pending.count >= XPC.messageHeaderLength else { continue }
+                let declared = Int((try? Bytes.readU64LE(pending, 8)) ?? 0)
+                guard XPC.messageHeaderLength + declared <= pending.count else { continue }
+
+                // 完整外壳：解析。
+                guard let info = try? decodePeerInfo(pending) else {
+                    // 这条不是字典或魔数不符：丢掉重新攒。
+                    pending = Data()
+                    continue
+                }
+                // 空字典不带信息，跳过继续等（参考实现 `if not payload.data: continue`）。
+                if info.isEmpty {
+                    pending = Data()
+                    continue
+                }
+                if let nested = info["peer_info"] as? [String: Any], !nested.isEmpty {
+                    return nested
+                }
+                return info
             case 0x04:  // SETTINGS
                 if frame.flags & 0x01 == 0 {
                     try await writeAll(stream, settingsFrame(entries: [], ack: true))
@@ -324,14 +346,7 @@ enum RemoteXPCHandshake {
                 continue
             }
         }
-
-        guard sawData, !collected.isEmpty else { throw Error.noPeerInfo }
-
-        // 收全后才解析。
-        let info = try decodePeerInfo(collected)
-        // 设备可能把服务表包在 peer_info 键下，也可能直接放在顶层。
-        if let nested = info["peer_info"] as? [String: Any] { return nested }
-        return info
+        throw Error.noPeerInfo
     }
 
     /// 从累积的 DATA 里解出 peer_info。
