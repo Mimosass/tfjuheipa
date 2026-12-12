@@ -541,7 +541,13 @@ final class TLS12PSKClient {
             var isClosed = false
             if case .closed = error { isClosed = true }
             if isClosed, reader.buffered == 0 { return nil }
-            throw Failure.streamClosed("读取记录头（残留 \(reader.buffered) 字节）")
+            // 残留字节原样打出来：这是设备实际回的内容，
+            // 一次就能定性是 alert、握手消息还是截断的记录。
+            let residual = reader.peekBuffered(64)
+            let hex = residual.map { String(format: "%02x", $0) }.joined()
+            throw Failure.streamClosed(
+                "读取记录头（残留 \(reader.buffered) 字节：\(hex.isEmpty ? "无" : hex)）"
+            )
         }
 
         let bytes = [UInt8](header)

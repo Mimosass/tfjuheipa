@@ -262,29 +262,10 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
                 seconds: timeout,
                 onTimeout: { await firstStream.close() }
             ) {
+                // 设备只接受**一条** TCP 连接：真机实测后续建连全部被拒
+                // （变体 3-8 报「连接已被对端关闭」）。所以变体必须在同一条连接上试。
                 try await RemoteXPCHandshake.performTryingVariants(
-                    makeStream: { [weak self] in
-                        guard let self else { throw RSDTunnelError.closed }
-                        // 每条连接复用已建立的 TLS + CDTunnel，在其上新建 TCP。
-                        let stack = try TunnelTCPStack(
-                            stream: firstStream,
-                            configuration: .init(
-                                localAddress: localAddress,
-                                remoteAddress: serverAddress,
-                                remotePort: serverRSDPort,
-                                timeout: perVariant
-                            )
-                        )
-                        // TCP 三次握手也必须有期限——connect() 内部轮询，
-                        // 但外层再包一层保证绝不挂死。
-                        try await ReliableTimeout.run(
-                            seconds: perVariant,
-                            onTimeout: { await firstStream.close() }
-                        ) {
-                            try await stack.connect()
-                        }
-                        return TunnelTCPStream(stack: stack)
-                    },
+                    on: TunnelTCPStream(stack: firstStack),
                     timeout: perVariant,
                     onAttempt: { attempt in
                         attempts.append(attempt)

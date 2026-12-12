@@ -250,9 +250,20 @@ enum RemoteXPCHandshake {
 
     /// 逐个尝试所有变体，返回第一个成功的 peer_info 与全部尝试记录。
     ///
-    /// 每个变体用**独立的 TCP 连接**（隧道内可多次建连），互不污染。
+    /// ## 为什么必须在**同一条**连接上试
+    ///
+    /// 真机实测（8 变体、独立连接）：
+    /// ```
+    /// 变体1 id1+身份+flags6+v7        → 超时
+    /// 变体2 id1+身份+flags6+v7+要回复  → 读到 26 字节记录头后关闭  ← 有反应
+    /// 变体3-8                         → 连接已被对端关闭
+    /// ```
+    ///
+    /// 设备**只接受一条 TCP 连接**——后续建连全部被拒。
+    /// 所以变体必须在同一条连接上依次发送，只有一个变体能拿到结果；
+    /// 多连接方案从根上不成立。
     static func performTryingVariants(
-        makeStream: @Sendable () async throws -> ByteStream,
+        on stream: ByteStream,
         timeout: TimeInterval = 4,
         onAttempt: @Sendable (Attempt) -> Void = { _ in }
     ) async throws -> (peerInfo: [String: Any], attempts: [Attempt]) {
@@ -261,8 +272,6 @@ enum RemoteXPCHandshake {
 
         for variant in variants {
             do {
-                let stream = try await makeStream()
-                defer { Task { await stream.close() } }
                 // perform 的 timeout 参数只在签名里，函数体从未使用——
                 // readPeerInfo 的 512 次帧循环可以无限挂住。必须在这里套期限。
                 let info = try await ReliableTimeout.run(

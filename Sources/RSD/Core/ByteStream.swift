@@ -40,6 +40,11 @@ final class BufferedReader {
 
     var buffered: Int { buffer.count }
 
+    /// 取缓冲区前 N 字节（不清空），用于诊断残留内容。
+    func peekBuffered(_ count: Int) -> [UInt8] {
+        Array(buffer.prefix(count))
+    }
+
     func readExact(_ count: Int) async throws -> Data {
         guard count >= 0 else { throw StreamError.badReadSize }
         while buffer.count < count {
