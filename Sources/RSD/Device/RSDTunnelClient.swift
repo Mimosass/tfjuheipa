@@ -158,7 +158,15 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
         let stream = try await openTLS(port: tunnelPort)
         defer { Task { await stream.close() } }
 
-        let body = try await Self.discoveryRequest(client: stream, timeout: timeout)
+        // 整段服务发现必须有硬期限：真机实测握手成功后卡在这里不动——
+        // discoveryRequest 里的 deadline 只在每轮循环开头检查，而
+        // reader.readExact(9) 是阻塞的，设备不回应就永久挂住，超时形同虚设。
+        let body = try await ReliableTimeout.run(
+            seconds: timeout,
+            onTimeout: { await stream.close() }
+        ) {
+            try await Self.discoveryRequest(client: stream, timeout: timeout)
+        }
         return try Self.parseServices(body)
     }
 
