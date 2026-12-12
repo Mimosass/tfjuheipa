@@ -284,9 +284,14 @@ enum TLSWire {
         u16(type) + u16(UInt16(truncatingIfNeeded: body.count)) + body
     }
 
-    /// 外层记录头：`type(1) || legacy_record_version(0x0303)(2) || length(2)`
-    static func recordHeader(type: UInt8, length: Int) -> Data {
-        u8(type) + u16(0x0303) + u16(UInt16(truncatingIfNeeded: length))
+    /// 外层记录头：`type(1) || legacy_record_version(2) || length(2)`
+    ///
+    /// RFC 8446 §5.1：「a record containing an initial ClientHello SHOULD have
+    /// version 0x0301 (reflecting TLS 1.0) and a record containing a second
+    /// ClientHello or a ServerHello MUST have version 0x0303」。
+    /// 初始 ClientHello 用 0x0301 是为了兼容老中间件。
+    static func recordHeader(type: UInt8, length: Int, version: UInt16 = 0x0303) -> Data {
+        u8(type) + u16(version) + u16(UInt16(truncatingIfNeeded: length))
     }
 
     /// 握手消息：`msg_type(1) || length(3) || body`
@@ -1568,20 +1573,15 @@ final class TLSPSKClient: @unchecked Sendable {
         let headerBytes = [UInt8](header)
         let recordType = headerBytes[0]
         let version = UInt16(headerBytes[1]) << 8 | UInt16(headerBytes[2])
-        // RFC 8446 §5.1：legacy_record_version 「This field is deprecated and
-        // MUST be ignored for all purposes」。对端发 0x0301（TLS 1.0）是为了
-        // 兼容老中间件，握手期完全合法——真机实测设备就是这样回的，
-        // 此前一律要求 0x0303 会直接握手失败。
-        // 只在握手完成后收紧到 0x0303（§5.1 对 TLS 1.3 实现自身生成记录的要求）。
-        if handshakeDone {
-            guard version == 0x0303 else {
-                throw TLSPSKError.badRecordVersion(version)
-            }
-        } else {
-            guard version == 0x0301 || version == 0x0303 else {
-                throw TLSPSKError.badRecordVersion(version)
-            }
-        }
+        // RFC 8446 §5.1：legacy_record_version「This field is deprecated and
+        // MUST be ignored for all purposes」。
+        //
+        // 「完全忽略」意味着任何取值都不得影响接受或拒绝结果——用白名单放行
+        // 0x0301/0x0303 仍是近似实现（0x0300、0x0302 等会被拒）。真机实测
+        // 设备回 0x0301，此前一律要求 0x0303 会直接握手失败。
+        // 因此这里不做任何校验；版本协商由 ClientHello/ServerHello 的
+        // supported_versions 扩展负责（§4.2.1）。
+        _ = version
         let length = Int(headerBytes[3]) << 8 | Int(headerBytes[4])
         guard length <= Self.maxCiphertext else {
             throw TLSPSKError.recordOverflow(length)
@@ -1721,7 +1721,9 @@ final class TLSPSKClient: @unchecked Sendable {
                 "明文记录 \(content.count) 字节超过 2^14，本实现未做握手分片"
             )
         }
-        let record = TLSWire.recordHeader(type: type, length: content.count) + content
+        // 初始 ClientHello 的记录版本按 §5.1 用 0x0301；其余明文记录用 0x0303。
+        let version: UInt16 = (type == ContentType.handshake && !handshakeDone) ? 0x0301 : 0x0303
+        let record = TLSWire.recordHeader(type: type, length: content.count, version: version) + content
         try await writeAll(stream, record)
     }
 
