@@ -42,6 +42,15 @@ extension RSDCoordinator {
     func diagnose(log: @escaping @Sendable (String) -> Void) async -> [DiagnosticStep] {
         var steps: [DiagnosticStep] = []
 
+        // 0. 构建指纹：让用户一眼确认装的是哪一版包。
+        // 之前多轮修复后用户回传的截图仍是旧包，浪费了排查时间。
+        steps.append(DiagnosticStep(
+            "build",
+            "构建版本",
+            state: .passed,
+            detail: BuildFingerprint.summary
+        ))
+
         // 1. 配对记录
         let record: PairingRecord?
         switch await pairingInfo() {
