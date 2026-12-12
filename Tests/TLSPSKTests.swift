@@ -200,6 +200,46 @@ final class TLSPSKTests: XCTestCase {
         }
     }
 
+    /// 握手期必须接受 0x0301 的记录头。
+    ///
+    /// RFC 8446 §5.1：legacy_record_version「MUST be ignored for all purposes」，
+    /// 对端为兼容老中间件会发 0x0301。真机实测设备就是这样回的，
+    /// 此前一律要求 0x0303 会让握手直接失败。
+    func testAcceptsLegacyRecordVersionDuringHandshake() async {
+        // type=22(handshake), version=0x0301, length=4：内容不是合法 ServerHello，
+        // 但必须先通过版本校验才会走到后续解析——所以预期错误不是 badRecordVersion。
+        let stream = TestStream(Data([22, 0x03, 0x01, 0x00, 0x04, 0, 0, 0, 0]))
+        let subject = client(stream)
+        do {
+            try await subject.handshake()
+            XCTFail("内容不是合法 ServerHello，应当在后续解析失败")
+        } catch let error as TLSPSKError {
+            if case .badRecordVersion = error {
+                XCTFail("握手期必须接受 0x0301（RFC 8446 §5.1 要求忽略该字段）")
+            }
+            // 其他错误是预期的：版本校验已通过。
+        } catch {
+            // 非 TLSPSKError 也说明版本校验没拦住。
+        }
+    }
+
+    /// 握手期仍拒绝既非 0x0301 也非 0x0303 的版本。
+    func testStillRejectsUnknownRecordVersionDuringHandshake() async {
+        // 0x0302：既不是 TLS 1.0 也不是 TLS 1.2，必须拒绝。
+        let stream = TestStream(Data([22, 0x03, 0x02, 0x00, 0x04, 0, 0, 0, 0]))
+        let subject = client(stream)
+        do {
+            try await subject.handshake()
+            XCTFail("0x0302 应当被拒绝")
+        } catch let error as TLSPSKError {
+            guard case .badRecordVersion = error else {
+                return XCTFail("应当是 badRecordVersion，实际 \(error)")
+            }
+        } catch {
+            XCTFail("意外错误：\(error)")
+        }
+    }
+
     func testRejectsRecordOverflow() async {
         // 长度字段 0xFFFF 远超 TLS 1.3 允许的 2^14 + 256。
         let stream = TestStream(Data([22, 0x03, 0x03, 0xFF, 0xFF]) + Data(repeating: 0, count: 32))

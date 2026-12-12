@@ -155,7 +155,7 @@ enum TLSPSKError: LocalizedError {
         case .recordOverflow(let length):
             return "TLS 记录长度 \(length) 超过 2^14+256 上限"
         case .badRecordVersion(let version):
-            return "TLS 外层记录版本号 0x\(String(format: "%04x", version))，期望 0x0303"
+            return "TLS 外层记录版本号 0x\(String(format: "%04x", version))，期望 0x0303（握手期也接受 0x0301）"
         case .unexpectedRecord(let type, let phase):
             return "TLS 在\(phase)收到类型 \(type) 的记录"
         case .decryptFailed(let detail):
@@ -1568,8 +1568,19 @@ final class TLSPSKClient: @unchecked Sendable {
         let headerBytes = [UInt8](header)
         let recordType = headerBytes[0]
         let version = UInt16(headerBytes[1]) << 8 | UInt16(headerBytes[2])
-        guard version == 0x0303 else {
-            throw TLSPSKError.badRecordVersion(version)
+        // RFC 8446 §5.1：legacy_record_version 「This field is deprecated and
+        // MUST be ignored for all purposes」。对端发 0x0301（TLS 1.0）是为了
+        // 兼容老中间件，握手期完全合法——真机实测设备就是这样回的，
+        // 此前一律要求 0x0303 会直接握手失败。
+        // 只在握手完成后收紧到 0x0303（§5.1 对 TLS 1.3 实现自身生成记录的要求）。
+        if handshakeDone {
+            guard version == 0x0303 else {
+                throw TLSPSKError.badRecordVersion(version)
+            }
+        } else {
+            guard version == 0x0301 || version == 0x0303 else {
+                throw TLSPSKError.badRecordVersion(version)
+            }
         }
         let length = Int(headerBytes[3]) << 8 | Int(headerBytes[4])
         guard length <= Self.maxCiphertext else {
