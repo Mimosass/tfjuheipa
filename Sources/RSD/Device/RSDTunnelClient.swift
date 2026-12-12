@@ -70,6 +70,8 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     private var closed = false
     /// 最近一次握手实际协商的协议（供自检与日志显示）。
     private(set) var negotiatedTLS = "未握手"
+    /// 最近一次 CDTunnel 握手响应摘要（诊断用）。
+    private(set) var tunnelResponseSummary = "无"
 
     init(host: String, tunnelPort: UInt16, preSharedKey: Data, pskIdentity: Data) {
         self.host = host
@@ -108,6 +110,11 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
             ) {
                 try await CDTunnelHandshake.perform(on: stream)
             }
+            lock.lock()
+            tunnelResponseSummary = "address=\(tunnel.address) mtu=\(tunnel.mtu) "
+                + "serverAddress=\(tunnel.raw["serverAddress"] as? String ?? "-") "
+                + "serverRSDPort=\(tunnel.raw["serverRSDPort"] as? String ?? tunnel.raw["serverRSDPort"].map { "\($0)" } ?? "-")"
+            lock.unlock()
             return (stream, tunnel)
         } catch {
             await stream.close()
@@ -181,7 +188,8 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     /// RSD 的发现请求是 HTTP/2 `GET /`，响应体是二进制 plist（含 Services 字典）。
     func listServices(refresh: Bool = true, timeout: TimeInterval = 10) async throws -> [RSDService] {
         guard !closed else { throw RSDTunnelError.closed }
-        let (stream, _) = try await openTunnelStream(port: tunnelPort)
+        let (stream, established) = try await openTunnelStream(port: tunnelPort)
+        lock.lock(); negotiatedTLS = "TLS 1.2 PSK + CDTunnel(\(established.address)/mtu \(established.mtu))"; lock.unlock()
         defer { Task { await stream.close() } }
 
         // 服务表来自 RemoteXPC 握手的 peer_info，不是 HTTP/2 请求：
@@ -197,7 +205,8 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
         } catch {
             // 失败时带上握手字节摘要：设备到底收到了什么、回了什么。
             throw RSDTunnelError.malformedResponse(
-                "\(error.localizedDescription)（\(RemoteXPCHandshake.traceSummary)）"
+                "\(error.localizedDescription)（\(RemoteXPCHandshake.traceSummary)；"
+                    + "CDTunnel 响应：\(tunnelResponseSummary)）"
             )
         }
     }
