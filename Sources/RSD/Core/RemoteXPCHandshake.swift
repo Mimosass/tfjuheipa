@@ -163,7 +163,7 @@ enum RemoteXPCHandshake {
             let head = data.prefix(limit).map { String(format: "%02x", $0) }.joined()
             return "\(data.count) 字节：\(head)\(data.count > limit ? "…" : "")"
         }
-        return "发出 \(hex(sentTrace, 96))；收到 \(hex(receivedTrace, 96))"
+        return "发出 \(hex(sentTrace, 128))；收到 \(hex(receivedTrace, 512))"
     }
 
     static func recordSent(_ data: Data) {
