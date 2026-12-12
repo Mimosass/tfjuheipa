@@ -256,6 +256,55 @@ final class RemoteXPCHandshakeTests: XCTestCase {
         )
     }
 
+    // MARK: - 设备握手内容
+
+    /// 握手必须带完整身份，不能发空字典。
+    ///
+    /// 参考实现 `send_device_handshake`：
+    /// `{"MessageType": "Handshake", "MessagingProtocolVersion": 7, "UUID": …,
+    ///   "Properties": {"RemoteXPCVersionFlags": 0x0100000000000006,
+    ///                  "SensitivePropertiesVisible": true}, "Services": {}}`
+    ///
+    /// 真机实测：发空字典时设备回 180 字节（含多个 XPC 外壳），
+    /// 但 peer_info 解析出来是空字典——拿不到服务表。
+    func testHandshakeCarriesIdentity() async throws {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        // 找到 ROOT_CHANNEL 的 DATA 帧里的 XPC 外壳。
+        let dataFrames = stream.written.filter { data in
+            data.count >= 9 && data[3] == 0x00 && data[8] == 1
+        }
+        guard let frame = dataFrames.first(where: { $0.count > 33 }) else {
+            return XCTFail("应当发出带 body 的 Data#1")
+        }
+        let payload = Data(frame.suffix(frame.count - 9))
+        let text = String(decoding: payload, as: UTF8.self)
+        XCTAssertTrue(text.contains("Handshake"), "必须带 MessageType=Handshake，实际：\(text.prefix(200))")
+        XCTAssertTrue(text.contains("MessagingProtocolVersion"), "必须带 MessagingProtocolVersion")
+        XCTAssertTrue(text.contains("UUID"), "必须带 UUID")
+        XCTAssertTrue(text.contains("RemoteXPCVersionFlags"), "必须带 RemoteXPCVersionFlags")
+        XCTAssertTrue(text.contains("SensitivePropertiesVisible"), "必须带 SensitivePropertiesVisible")
+        XCTAssertTrue(text.contains("Services"), "必须带 Services")
+    }
+
+    func testProtocolConstantsMatchReference() {
+        XCTAssertEqual(RemoteXPCHandshake.messagingProtocolVersion, 7)
+        XCTAssertEqual(RemoteXPCHandshake.remoteXPCVersionFlags, 0x0100_0000_0000_0006)
+    }
+
+    /// UUID 必须是 RFC 4122 v4 格式，且 App 生命周期内不变。
+    func testHandshakeUUIDIsStableV4() {
+        let first = RemoteXPCHandshake.handshakeUUID()
+        let second = RemoteXPCHandshake.handshakeUUID()
+        XCTAssertEqual(first.count, 16)
+        XCTAssertEqual(first, second, "同一 App 生命周期内 UUID 必须稳定")
+
+        let bytes = [UInt8](first)
+        XCTAssertEqual(bytes[6] & 0xF0, 0x40, "版本位必须是 4")
+        XCTAssertEqual(bytes[8] & 0xC0, 0x80, "变体位必须是 RFC 4122")
+    }
+
     // MARK: - 测试流
 
     final class RecordingStream: ByteStream, @unchecked Sendable {

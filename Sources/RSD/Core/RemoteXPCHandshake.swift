@@ -52,6 +52,11 @@ enum RemoteXPCHandshake {
     static let settingsInitialWindowSize: UInt32 = 16 * 1024 * 1024
     static var windowIncrement: UInt32 { settingsInitialWindowSize - 65_535 }
 
+    /// `MessagingProtocolVersion`（参考实现常量）。
+    static let messagingProtocolVersion: UInt64 = 7
+    /// `RemoteXPCVersionFlags`（参考实现常量，声明自己是非 legacy 的现代对端）。
+    static let remoteXPCVersionFlags: UInt64 = 0x0100_0000_0000_0006
+
     /// XpcFlags（`xpc_message.py`）。
     enum XpcFlags {
         static let alwaysSet: UInt32 = 0x0000_0001
@@ -166,6 +171,22 @@ enum RemoteXPCHandshake {
         return "发出 \(hex(sentTrace, 128))；收到 \(hex(receivedTrace, 512))"
     }
 
+    /// 本机握手 UUID。
+    ///
+    /// 设备用它在重连时判断是否同一个对端：UUID 变了会触发 re-attach，
+    /// 关掉它之前公布的所有服务监听（参考实现 `default_handshake_uuid` 的注释）。
+    /// 这里用固定的随机值，App 生命周期内保持不变。
+    private static let stableUUID: Data = {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, 16, &bytes)
+        // RFC 4122 v4：版本位与变体位。
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return Data(bytes)
+    }()
+
+    static func handshakeUUID() -> Data { stableUUID }
+
     static func recordSent(_ data: Data) {
         sentTrace.append(data)
     }
@@ -207,11 +228,32 @@ enum RemoteXPCHandshake {
         try await writeAll(stream, windowUpdateFrame(streamID: 0, increment: windowIncrement))
         try await writeAll(stream, headersFrame(streamID: rootChannel))
 
-        // 2. send_request({})：只有 Data#1
+        // 2. send_device_handshake()：只有 Data#1
+        //
+        // 参考实现 remotexpc.py 的 send_device_handshake：
+        //   {"MessageType": "Handshake",
+        //    "MessagingProtocolVersion": 7,
+        //    "UUID": <host id>,
+        //    "Properties": {"RemoteXPCVersionFlags": 0x0100000000000006,
+        //                   "SensitivePropertiesVisible": true},
+        //    "Services": {}}
+        //
+        // 此前发的是空字典 {}——设备在没有身份的情况下回默认响应，拿不到服务表。
+        // 真机实测：收到 180 字节、含多个 XPC 外壳，但解析出的 peer_info 是空字典。
+        let handshakeBody = XpcValue.dictionary([
+            (key: "MessageType", value: .string("Handshake")),
+            (key: "MessagingProtocolVersion", value: .uint64(XpcUInt64(messagingProtocolVersion))),
+            (key: "UUID", value: .uuid(XpcUuid(handshakeUUID()))),
+            (key: "Properties", value: .dictionary([
+                (key: "RemoteXPCVersionFlags", value: .uint64(XpcUInt64(remoteXPCVersionFlags))),
+                (key: "SensitivePropertiesVisible", value: .bool(true))
+            ])),
+            (key: "Services", value: .dictionary([]))
+        ])
         let initWrapper = try xpcWrapper(
             flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
             messageID: 0,
-            body: .dictionary([])
+            body: handshakeBody
         )
         try await writeAll(stream, dataFrame(streamID: rootChannel, payload: initWrapper))
 
