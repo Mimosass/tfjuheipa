@@ -184,22 +184,6 @@ final class TLSPSKTests: XCTestCase {
 
     // MARK: - 记录层边界
 
-    func testRejectsBadRecordVersion() async {
-        // 外层记录头：type=22, version=0x0302（不是 0x0303）, length=4。
-        let stream = TestStream(Data([22, 0x03, 0x02, 0x00, 0x04, 0, 0, 0, 0]))
-        let subject = client(stream)
-        do {
-            try await subject.handshake()
-            XCTFail("错误版本应当被拒绝")
-        } catch let error as TLSPSKError {
-            guard case .badRecordVersion = error else {
-                return XCTFail("应当是 badRecordVersion，实际 \(error)")
-            }
-        } catch {
-            XCTFail("意外错误：\(error)")
-        }
-    }
-
     /// 接收方必须**完全忽略** legacy_record_version（RFC 8446 §5.1）。
     ///
     /// 规范原句：「This field is deprecated and MUST be ignored for all
