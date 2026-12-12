@@ -568,8 +568,15 @@ final class TLS12PSKClient {
             return InboundRecord(type: type, content: payload)
         }
 
-        // 加密记录：只接受 application_data 外壳（TLS 1.2 用它承载所有类型）。
-        guard type == ContentType.applicationData else {
+        // RFC 5246 §6.2.3：「type: The type field is identical to TLSCompressed.type」。
+        //
+        // TLS 1.2 的加密记录**保留真实类型**（handshake 22 / alert 21 /
+        // application_data 23），与 TLS 1.3 恒为 23 完全不同。
+        // 此前照搬 TLS 1.3 的规则，拒绝了设备合法的加密 Finished 记录（类型 22），
+        // 真机报「加密阶段收到意外记录类型 22」。
+        guard type == ContentType.applicationData
+            || type == ContentType.handshake
+            || type == ContentType.alert else {
             throw Failure.unexpectedRecord(type: type, phase: "加密阶段")
         }
         guard payload.count >= Self.explicitNonceLength + Self.tagLength else {
@@ -592,8 +599,10 @@ final class TLS12PSKClient {
             aad.append(UInt8(truncatingIfNeeded: s >> 56))
             s <<= 8
         }
-        // 记录类型与版本用外层头里的值，长度用明文长度。
-        aad.append(ContentType.applicationData)
+        // AAD 用外层头的**真实 type**（RFC 5246 §6.2.3.3：
+        // additional_data = seq_num + type + version + length）。
+        // 此前固定写 23，导致解密失败。
+        aad.append(type)
         aad.append(contentsOf: [0x03, 0x03])
         let plainLength = UInt16(ciphertext.count)
         aad.append(contentsOf: [UInt8(truncatingIfNeeded: plainLength >> 8), UInt8(truncatingIfNeeded: plainLength)])
@@ -610,12 +619,8 @@ final class TLS12PSKClient {
             throw Failure.handshakeFailed("记录解密失败（seq=\(sequence)）：\(error.localizedDescription)")
         }
 
-        // TLS 1.2 加密记录的外层 type 恒为 23，真实类型无法从记录头得到；
-        // 握手期的 Finished 按 handshake 处理，其余按 application_data。
-        let realType: UInt8 = (opened.count >= 1 && opened[opened.startIndex] == HandshakeType.finished)
-            ? ContentType.handshake
-            : ContentType.applicationData
-        return InboundRecord(type: realType, content: opened)
+        // 外层头就是真实类型（§6.2.3），无需从内容猜测。
+        return InboundRecord(type: type, content: opened)
     }
 
     // MARK: - 工具

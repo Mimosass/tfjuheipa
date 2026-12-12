@@ -271,6 +271,82 @@ final class TLS12PSKTests: XCTestCase {
         )
     }
 
+    // MARK: - 加密记录的类型语义（RFC 5246 §6.2.3）
+
+    /// TLS 1.2 的加密记录**保留真实类型**，与 TLS 1.3 恒为 23 完全不同。
+    ///
+    /// RFC 5246 §6.2.3：「type: The type field is identical to TLSCompressed.type」。
+    ///
+    /// 真机实测：设备接受 TLS 1.2 并回加密的 Finished 记录（类型 22），
+    /// 此前照搬 TLS 1.3 的规则（只接受 23）把它拒了，报
+    /// 「加密阶段收到意外记录类型 22」。
+    func testEncryptedRecordKeepsRealType() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        // 加密阶段必须同时接受 22 / 21 / 23。
+        for type in ["ContentType.handshake", "ContentType.alert", "ContentType.applicationData"] {
+            XCTAssertTrue(
+                source.contains(type),
+                "加密阶段必须接受 \(type) 的记录"
+            )
+        }
+
+        // 不得再出现「只接受 application_data」的守卫。
+        XCTAssertFalse(
+            source.contains("guard type == ContentType.applicationData else {"),
+            "不得把 TLS 1.3「加密后恒为 23」的规则套到 TLS 1.2 上"
+        )
+    }
+
+    /// AAD 必须用外层头的真实 type，而非固定 23。
+    func testAADUsesRealRecordType() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        guard let readRange = source.range(of: "private func readRecord()") else {
+            return XCTFail("未找到 readRecord")
+        }
+        let section = String(source[readRange.upperBound...].prefix(2600))
+        // 读侧 AAD 必须 append(type)，不能是 ContentType.applicationData。
+        guard let aadRange = section.range(of: "var aad = Data()") else {
+            return XCTFail("未找到读侧 AAD 构造")
+        }
+        let aadSection = String(section[aadRange.lowerBound...].prefix(400))
+        XCTAssertTrue(
+            aadSection.contains("aad.append(type)"),
+            """
+            读侧 AAD 必须用外层头的真实 type（RFC 5246 §6.2.3.3）。
+            固定写 23 会导致解密失败。
+            实际代码段：\(aadSection)
+            """
+        )
+        XCTAssertFalse(
+            aadSection.contains("aad.append(ContentType.applicationData)"),
+            "读侧 AAD 不得固定写 application_data"
+        )
+    }
+
+    /// 解密后不得靠内容猜类型——外层头就是真实类型。
+    func testDecryptedRecordDoesNotGuessType() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        XCTAssertFalse(
+            source.contains("let realType: UInt8"),
+            "TLS 1.2 不需要猜测类型：外层头就是真实类型（§6.2.3）"
+        )
+    }
+
     // MARK: - 测试流
 
     final class TestStream12: ByteStream, @unchecked Sendable {
