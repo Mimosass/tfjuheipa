@@ -160,13 +160,20 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
         // 服务表来自 RemoteXPC 握手的 peer_info，不是 HTTP/2 请求：
         // 真机实测用 HTTP 前导 + HEADERS 时设备完全不回应（10 秒超时）。
-        let peerInfo = try await ReliableTimeout.run(
-            seconds: timeout,
-            onTimeout: { await stream.close() }
-        ) {
-            try await RemoteXPCHandshake.perform(on: stream)
+        do {
+            let peerInfo = try await ReliableTimeout.run(
+                seconds: timeout,
+                onTimeout: { await stream.close() }
+            ) {
+                try await RemoteXPCHandshake.perform(on: stream)
+            }
+            return try Self.parseServices(from: peerInfo)
+        } catch {
+            // 失败时带上握手字节摘要：设备到底收到了什么、回了什么。
+            throw RSDTunnelError.malformedResponse(
+                "\(error.localizedDescription)（\(RemoteXPCHandshake.traceSummary)）"
+            )
         }
-        return try Self.parseServices(from: peerInfo)
     }
 
     /// 从 peer_info 解析服务表。

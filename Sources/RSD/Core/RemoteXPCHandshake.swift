@@ -151,6 +151,30 @@ enum RemoteXPCHandshake {
 
     // MARK: - 握手
 
+    /// 握手期发出的字节摘要（诊断用）。
+    private static var sentTrace = Data()
+    /// 握手期收到的字节摘要（诊断用）。
+    private static var receivedTrace = Data()
+
+    /// 诊断摘要：让真机回传时能看出设备到底收到了什么、回了什么。
+    static var traceSummary: String {
+        func hex(_ data: Data, _ limit: Int) -> String {
+            guard !data.isEmpty else { return "无" }
+            let head = data.prefix(limit).map { String(format: "%02x", $0) }.joined()
+            return "\(data.count) 字节：\(head)\(data.count > limit ? "…" : "")"
+        }
+        return "发出 \(hex(sentTrace, 96))；收到 \(hex(receivedTrace, 96))"
+    }
+
+    static func recordSent(_ data: Data) {
+        sentTrace.append(data)
+    }
+
+    static func resetTrace() {
+        sentTrace = Data()
+        receivedTrace = Data()
+    }
+
     /// 执行握手并返回 peer_info。
     ///
     /// - Parameters:
@@ -161,6 +185,9 @@ enum RemoteXPCHandshake {
         on stream: ByteStream,
         timeout: TimeInterval = 10
     ) async throws -> [String: Any] {
+        resetTrace()
+        let recording = RecordingStream(stream)
+        let stream = recording
         let reader = BufferedReader(stream)
 
         // 1. 前导 + SETTINGS + WINDOW_UPDATE + Headers#1
@@ -334,6 +361,23 @@ enum RemoteXPCHandshake {
             throw Error.malformed("帧长度 \(length) 超过 1 MiB")
         }
         let payload = length == 0 ? Data() : try await reader.readExact(length)
+        receivedTrace.append(header)
+        receivedTrace.append(payload)
         return Frame(type: type, flags: flags, streamID: streamID, payload: payload)
     }
+}
+
+/// 记录发出的字节，用于诊断。
+private final class RecordingStream: ByteStream, @unchecked Sendable {
+    private let base: ByteStream
+    init(_ base: ByteStream) { self.base = base }
+
+    func read(max: Int) async throws -> Data? { try await base.read(max: max) }
+
+    func write(_ data: Data) async throws {
+        RemoteXPCHandshake.recordSent(data)
+        try await base.write(data)
+    }
+
+    func close() async { await base.close() }
 }
