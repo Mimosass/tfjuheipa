@@ -251,16 +251,25 @@ enum RemoteXPCHandshake {
     }
 
     /// 读 peer_info：对端在 REPLY_CHANNEL 上回 XPC 字典。
+    /// 读 peer_info。
+    ///
+    /// 真机实测：第一条 DATA 帧的 XPC 字典声明 `count=4` 但 entry 内容还没到——
+    /// peer_info 跨多条 DATA 帧。必须在 **END_STREAM** 之后才解析，
+    /// 否则拿到的是半截字典（实测解析出空字典，报「没有 Services 键」）。
     private static func readPeerInfo(reader: BufferedReader, stream: ByteStream) async throws -> [String: Any] {
         var collected = Data()
-        for _ in 0 ..< 64 {
+        var streamEnded = false
+        var sawData = false
+
+        for _ in 0 ..< 256 {
+            if streamEnded { break }
             let frame = try await readFrame(reader: reader)
             switch frame.type {
             case 0x00:  // DATA
+                sawData = true
                 collected.append(frame.payload)
-                if frame.flags & 0x01 != 0 { break }
-                // 尝试解析：peer_info 可能跨多条记录。
-                if let info = try? decodePeerInfo(collected) { return info }
+                // END_STREAM (0x01)：peer_info 收全了。
+                if frame.flags & 0x01 != 0 { streamEnded = true }
             case 0x04:  // SETTINGS
                 if frame.flags & 0x01 == 0 {
                     try await writeAll(stream, settingsFrame(entries: [], ack: true))
@@ -273,8 +282,14 @@ enum RemoteXPCHandshake {
                 continue
             }
         }
-        if let info = try? decodePeerInfo(collected) { return info }
-        throw Error.noPeerInfo
+
+        guard sawData, !collected.isEmpty else { throw Error.noPeerInfo }
+
+        // 收全后才解析。
+        let info = try decodePeerInfo(collected)
+        // 设备可能把服务表包在 peer_info 键下，也可能直接放在顶层。
+        if let nested = info["peer_info"] as? [String: Any] { return nested }
+        return info
     }
 
     /// 从累积的 DATA 里解出 peer_info。
@@ -301,8 +316,6 @@ enum RemoteXPCHandshake {
         guard let dict = xpcDictionary(value) else {
             throw Error.malformed("peer_info 不是字典")
         }
-        // 设备把服务表放在 peer_info.services 下。
-        if let nested = dict["peer_info"] as? [String: Any] { return nested }
         return dict
     }
 

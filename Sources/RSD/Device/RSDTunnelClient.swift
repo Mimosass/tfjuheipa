@@ -266,9 +266,11 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
     static func parseServices(from peerInfo: [String: Any]) throws -> [RSDService] {
         guard let services = peerInfo["Services"] as? [String: Any] else {
             // 报告实际有哪些键：设备可能把服务表放在别处，或 peer_info 还没收全。
-            let keys = peerInfo.keys.sorted().joined(separator: ", ")
+            let keys = peerInfo.keys.sorted()
+            let shown = keys.prefix(12).map { $0.isEmpty ? "<空键>" : $0 }.joined(separator: ", ")
             throw RSDTunnelError.malformedResponse(
-                "peer_info 里没有 Services 键（实际有：\(keys.isEmpty ? "空" : keys)）"
+                "peer_info 里没有 Services 键（\(peerInfo.count) 个条目："
+                    + "\(keys.isEmpty ? "无" : shown)\(keys.count > 12 ? " …" : "")）"
             )
         }
         var result: [RSDService] = []
