@@ -120,7 +120,10 @@ extension RSDCoordinator {
         var services: [RSDService] = []
         do {
             services = try await tunnel.listServices(refresh: true, timeout: 10)
-            steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: .passed, detail: "握手成功"))
+            steps.append(DiagnosticStep(
+                "tls", "TLS-PSK 隧道", state: .passed,
+                detail: "握手成功（\(tunnel.negotiatedTLS)）"
+            ))
             steps.append(DiagnosticStep("services", "设备服务表", state: .passed, detail: "\(services.count) 项"))
         } catch {
             let message = error.localizedDescription

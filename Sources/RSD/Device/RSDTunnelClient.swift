@@ -2,25 +2,50 @@ import Foundation
 
 // MARK: - TLS 适配
 
-/// 把 TLSPSKClient 当作 ByteStream 使用。
+/// 把 TLS 客户端（1.2 或 1.3）当作 ByteStream 使用。
 final class TLSStream: ByteStream, @unchecked Sendable {
     private let client: TLSPSKClient
+    private let client12: TLS12PSKClient?
+    /// 实际握手成功的协议版本，供自检与日志显示。
+    let negotiated: String
 
     init(client: TLSPSKClient) {
         self.client = client
+        self.client12 = nil
+        self.negotiated = "TLS 1.3 外部 PSK"
+    }
+
+    init(client12: TLS12PSKClient) {
+        self.client12 = client12
+        // TLSPSKClient 只作为占位，实际读写走 client12。
+        self.client = TLSPSKClient(stream: NullByteStream(), configuration: .init(
+            identity: Data(),
+            preSharedKey: Data(repeating: 0, count: 32)
+        ))
+        self.negotiated = "TLS 1.2 PSK 套件"
     }
 
     func read(max: Int) async throws -> Data? {
-        try await client.read(max: max)
+        if let client12 { return try await client12.read() }
+        return try await client.read(max: max)
     }
 
     func write(_ data: Data) async throws {
+        if let client12 { return try await client12.write(data) }
         try await client.write(data)
     }
 
     func close() async {
+        if let client12 { await client12.close(); return }
         await client.close()
     }
+}
+
+/// 永不读写、只占位的流：TLS 1.2 路径下 TLSPSKClient 不参与通信。
+private final class NullByteStream: ByteStream, @unchecked Sendable {
+    func read(max: Int) async throws -> Data? { nil }
+    func write(_ data: Data) async throws {}
+    func close() async {}
 }
 
 // MARK: - 隧道
@@ -43,6 +68,8 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
     private let lock = NSLock()
     private var closed = false
+    /// 最近一次握手实际协商的协议（供自检与日志显示）。
+    private(set) var negotiatedTLS = "未握手"
 
     init(host: String, tunnelPort: UInt16, preSharedKey: Data, pskIdentity: Data) {
         self.host = host
@@ -53,23 +80,73 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
 
     // MARK: 连接
 
+    /// 建立 TLS 通道。
+    ///
+    /// ## 路径选择
+    ///
+    /// RSD 隧道实测用的是 **TLS 1.2 + PSK 套件**（`TLS_PSK_WITH_AES_128_GCM_SHA256`）：
+    /// 真机抓包显示设备回 `15 03 01 00 02 02 46`——7 字节 alert、记录版本 0x0301、
+    /// 没有 ServerHello。RFC 8446 §5.1 要求 TLS 1.3 实现的记录头必须是 0x0303，
+    /// 所以设备不是 TLS 1.3 栈。
+    ///
+    /// 因此 TLS 1.2 优先；失败时回落 TLS 1.3 外部 PSK（保留那套实现，
+    /// 未来设备或场景可能用到）。两条路径共享同一个 PSK。
     private func openTLS(port: UInt16, timeoutMs: Int = 8000) async throws -> TLSStream {
-        let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
-        let client = TLSPSKClient(
-            stream: tcp,
-            configuration: .init(
-                identity: pskIdentity,
-                preSharedKey: preSharedKey,
-                serverName: nil
-            )
-        )
+        var lastError: Error?
+
+        // 1. TLS 1.2 + PSK 套件（实测路径）
         do {
-            try await client.handshake()
+            let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
+            let client = TLS12PSKClient(
+                stream: tcp,
+                configuration: .init(
+                    preSharedKey: preSharedKey,
+                    identity: Data(),  // RFC 4279 允许为空
+                    serverName: nil
+                )
+            )
+            do {
+                try await client.handshake()
+                lock.lock(); negotiatedTLS = "TLS 1.2 PSK 套件（0x00A8）"; lock.unlock()
+                return TLSStream(client12: client)
+            } catch {
+                await tcp.close()
+                lastError = error
+            }
         } catch {
-            await tcp.close()
-            throw RSDTunnelError.tlsHandshake(error.localizedDescription)
+            lastError = error
         }
-        return TLSStream(client: client)
+
+        // 2. 回落 TLS 1.3 外部 PSK
+        do {
+            let tcp = try await TCPByteStream.connect(host: host, port: port, timeoutMs: timeoutMs)
+            let client = TLSPSKClient(
+                stream: tcp,
+                configuration: .init(
+                    identity: pskIdentity,
+                    preSharedKey: preSharedKey,
+                    serverName: nil
+                )
+            )
+            do {
+                try await client.handshake()
+                lock.lock(); negotiatedTLS = "TLS 1.3 外部 PSK"; lock.unlock()
+                return TLSStream(client: client)
+            } catch {
+                await tcp.close()
+                throw RSDTunnelError.tlsHandshake(
+                    "TLS 1.2 失败（\(lastError?.localizedDescription ?? "未知")）；"
+                        + "TLS 1.3 回落也失败（\(error.localizedDescription)）"
+                )
+            }
+        } catch let error as RSDTunnelError {
+            throw error
+        } catch {
+            throw RSDTunnelError.tlsHandshake(
+                "TLS 1.2 失败（\(lastError?.localizedDescription ?? "未知")）；"
+                    + "TLS 1.3 回落连接失败（\(error.localizedDescription)）"
+            )
+        }
     }
 
     // MARK: 服务发现
