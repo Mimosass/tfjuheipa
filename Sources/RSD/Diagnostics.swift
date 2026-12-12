@@ -98,7 +98,7 @@ extension RSDCoordinator {
             await pairing.client.close()
             return steps
         }
-        await pairing.client.close()
+        // pairing 连接必须存活到隧道用完：监听随连接关闭而失效。
 
         // 5/6. TLS-PSK + 服务表
         let pskIdentity = RSDPSKIdentity.value(for: record)
@@ -124,6 +124,7 @@ extension RSDCoordinator {
             steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: layer == "tls" ? .failed : .skipped, detail: detail))
             steps.append(DiagnosticStep("services", "设备服务表", state: .failed, detail: message))
             await tunnel.close()
+            await pairing.client.close()
             return steps
         }
 
@@ -148,6 +149,7 @@ extension RSDCoordinator {
         }
 
         await tunnel.close()
+        await pairing.client.close()
         return steps
     }
 
