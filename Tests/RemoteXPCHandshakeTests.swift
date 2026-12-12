@@ -372,6 +372,30 @@ final class RemoteXPCHandshakeTests: XCTestCase {
         )
     }
 
+    /// 带内容的握手必须用**奇数** message_id。
+    ///
+    /// 参考实现：「initiator's are odd, the listener's even. A listener asked to reply to an
+    /// even id aborts, taking the daemon down. Only the empty handshake message is 0.」
+    ///
+    /// 真机实测：用 message_id=0 发带内容的握手，设备只回空字典 ack（条目数=0）就停了。
+    func testHandshakeUsesOddMessageID() async throws {
+        let stream = RecordingStream()
+        _ = try? await RemoteXPCHandshake.perform(on: stream, timeout: 0.2)
+
+        let dataFrames = stream.written.filter { data in
+            data.count >= 9 && data[3] == 0x00 && data[8] == 1 && data.count > 33
+        }
+        guard let frame = dataFrames.first else {
+            return XCTFail("应当发出带 body 的 Data#1")
+        }
+        let payload = Data(frame.suffix(frame.count - 9))
+        guard payload.count >= XPC.messageHeaderLength else {
+            return XCTFail("XPC 外壳不完整")
+        }
+        let messageID = try Bytes.readU64LE(payload, 16)
+        XCTAssertEqual(messageID % 2, 1, "带内容的握手必须用奇数 message_id，实际 \(messageID)")
+    }
+
     // MARK: - 测试流
 
     final class RecordingStream: ByteStream, @unchecked Sendable {

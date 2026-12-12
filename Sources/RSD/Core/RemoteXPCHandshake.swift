@@ -250,9 +250,19 @@ enum RemoteXPCHandshake {
             ])),
             (key: "Services", value: .dictionary([]))
         ])
+        // message_id 必须是**奇数**。
+        //
+        // 参考实现 send_request 的注释：
+        //   RemoteXPC numbers each side's messages with its own parity, stepping by two:
+        //   the initiator's are odd, the listener's even. A listener asked to reply to an
+        //   even id aborts ("Attempted to send non-reply msg on the reply channel"),
+        //   taking the daemon down. **Only the empty handshake message is 0.**
+        //
+        // 真机实测：用 message_id=0 发带内容的握手，设备只回了一个空字典 ack
+        // （条目数=0）就不再回应——正是这个症状。
         let initWrapper = try xpcWrapper(
             flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
-            messageID: 0,
+            messageID: 1,
             body: handshakeBody
         )
         try await writeAll(stream, dataFrame(streamID: rootChannel, payload: initWrapper))
