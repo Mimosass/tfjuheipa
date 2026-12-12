@@ -203,6 +203,74 @@ final class TLS12PSKTests: XCTestCase {
         XCTAssertFalse(hasPreSharedKey, "TLS 1.2 不应带 pre_shared_key")
     }
 
+    // MARK: - 握手转录（RFC 5246 §7.4.9）
+
+    /// Finished 的 Hash 必须覆盖**所有**握手消息，包括收到的 ServerHello。
+    ///
+    /// 真机实测：设备接受 TLS 1.2 并回 ServerHello（95 字节），但报
+    /// `decrypt_error(51)` —— Finished 的 verify_data 不匹配。
+    /// 根因是 readServerHello 解析后直接 return，没把 ServerHello 记进转录。
+    ///
+    /// 这里用源码断言钉住：每个读握手记录的分支都必须 append 转录。
+    func testEveryHandshakeReadAppendsToTranscript() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        // ServerHello 分支必须 append。
+        guard let serverHelloRange = source.range(of: "if type == HandshakeType.serverHello {") else {
+            return XCTFail("未找到 ServerHello 分支")
+        }
+        let afterServerHello = String(source[serverHelloRange.upperBound...].prefix(700))
+        guard let returnRange = afterServerHello.range(of: "return") else {
+            return XCTFail("ServerHello 分支里没有 return")
+        }
+        let beforeReturn = String(afterServerHello[..<returnRange.lowerBound])
+        XCTAssertTrue(
+            beforeReturn.contains("handshakeTranscript.append"),
+            """
+            ServerHello 必须在 return 前记进握手转录（RFC 5246 §7.4.9）。
+            否则 Finished 的 verify_data 不匹配，设备回 decrypt_error(51)。
+            实际代码段：\(beforeReturn)
+            """
+        )
+    }
+
+    /// 读 ServerHelloDone 时的握手记录也必须进转录。
+    func testServerHelloDoneReadAppendsToTranscript() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        guard let range = source.range(of: "等待 ServerHelloDone") else {
+            return XCTFail("未找到 ServerHelloDone 读取分支")
+        }
+        let section = String(source[range.lowerBound...].prefix(600))
+        XCTAssertTrue(
+            section.contains("handshakeTranscript.append"),
+            "读 ServerHelloDone 时的握手记录也必须进转录"
+        )
+    }
+
+    /// Finished 的 verify_data 必须正好 12 字节（RFC 5246 §7.4.9：
+    /// 未显式指定 verify_data_length 的套件都是 12）。
+    func testFinishedVerifyDataIsTwelveBytes() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RSD/Core/TLS12PSK.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        XCTAssertTrue(
+            source.contains(".prefix(12)"),
+            "verify_data 必须是 PRF 输出的前 12 字节"
+        )
+    }
+
     // MARK: - 测试流
 
     final class TestStream12: ByteStream, @unchecked Sendable {

@@ -284,9 +284,14 @@ final class TLS12PSKClient {
                 }
                 if type == HandshakeType.serverHello {
                     try parseServerHello(body)
+                    // RFC 5246 §7.4.9：Finished 的 Hash 覆盖**所有**握手消息，
+                    // 包括收到的 ServerHello。漏记会让 verify_data 不匹配，
+                    // 设备回 decrypt_error(51)。
+                    handshakeTranscript.append(record.content)
                     return
                 }
-                // 其它消息（HelloRequest 等）忽略，继续等。
+                // 其它消息（HelloRequest 等）也必须进转录。
+                handshakeTranscript.append(record.content)
             case ContentType.alert:
                 throw alertFailure(from: record.content)
             default:
@@ -336,6 +341,7 @@ final class TLS12PSKClient {
             switch record.type {
             case ContentType.handshake:
                 buffer.append(record.content)
+                handshakeTranscript.append(record.content)
             case ContentType.alert:
                 throw alertFailure(from: record.content)
             default:
@@ -462,7 +468,7 @@ final class TLS12PSKClient {
             }
             if record.type == ContentType.changeCipherSpec { return }
             if record.type == ContentType.alert { throw alertFailure(from: record.content) }
-            // 其它记录先缓存进转录，继续等。
+            // 其它握手记录也要进转录（RFC 5246 §7.4.9）。
             if record.type == ContentType.handshake { handshakeTranscript.append(record.content) }
         }
     }

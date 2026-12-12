@@ -7,7 +7,7 @@ import Foundation
 enum BuildFingerprint {
     /// 构建时写入的版本标记；每次改动握手逻辑都应更新。
     /// 用编译期常量而非读取 Info.plist，避免签名后被改写。
-    static let revision = "2026-12-12-tls-trace-2"
+    static let revision = "2026-12-12-tls12-transcript-1"
 
     /// 指纹 + 关键修复标记，出现在自检卡片第一行。
     static var summary: String {
@@ -15,6 +15,6 @@ enum BuildFingerprint {
         if FileManager.default.fileExists(atPath: Bundle.main.bundlePath) {
             marks.append("包已校验")
         }
-        return "\(revision)（含握手抓包、隧道连接保活）"
+        return "\(revision)（TLS 1.2 PSK 优先 + TLS 1.3 回落）"
     }
 }
