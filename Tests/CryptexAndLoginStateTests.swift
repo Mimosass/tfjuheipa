@@ -143,14 +143,27 @@ final class CryptexAndLoginStateTests: XCTestCase {
 
     // MARK: - PSK identity 诊断
 
-    /// 当前实现用空标签；诊断文案必须如实反映这一点，
-    /// 否则真机回传时无法判断 identity 是否为排查方向。
-    func testPSKIdentityIsEmptyAndDescribedAsSuch() {
-        XCTAssertTrue(RSDPSKIdentity.value.isEmpty, "当前实现使用空 identity 标签")
-        XCTAssertEqual(RSDPSKIdentity.description, "空标签（0 字节）")
+    /// identity 不能为空：RFC 8446 §4.2.11 规定 `opaque identity<1..2^16-1>`。
+    ///
+    /// 旧测试断言「当前实现用空标签」，正是它固化了那个缺陷——
+    /// 真机实测空 identity 会让对端直接回 protocol_version(70)。
+    /// 详细覆盖见 PSKIdentityTests。
+    func testPSKIdentityIsNonEmpty() {
+        let record = PairingRecord(
+            deviceName: "设备",
+            identifier: "ID-1",
+            privateKey: Data(repeating: 0x11, count: 32),
+            publicKey: Data(repeating: 0x22, count: 32),
+            altIrk: Data(repeating: 0x33, count: 16),
+            hostAltIRK: nil,
+            deviceUDID: "00008140-0014356838A2201C",
+            pairedAt: Date(timeIntervalSince1970: 0)
+        )
+        let identity = RSDPSKIdentity.value(for: record)
+        XCTAssertGreaterThanOrEqual(identity.count, 1, "identity 下限是 1 字节")
         XCTAssertTrue(
-            RSDPSKIdentity.description.contains("0"),
-            "描述应指出字节数，便于回传时判断"
+            RSDPSKIdentity.description(identity).contains("字节"),
+            "诊断文案应写出字节数，便于回传时判断"
         )
     }
 

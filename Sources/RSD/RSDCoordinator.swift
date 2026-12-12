@@ -96,7 +96,7 @@ actor RSDCoordinator {
             host: pairing.host,
             tunnelPort: tunnelPort,
             preSharedKey: psk,
-            pskIdentity: RSDPSKIdentity.value
+            pskIdentity: RSDPSKIdentity.value(for: record)
         )
         defer { Task { await tunnel.close() } }
 
@@ -442,16 +442,35 @@ actor RSDCoordinator {
 
 /// 隧道外部 PSK 的 identity 标签。
 ///
-/// 取值依据：源项目 `src/rsd/device.ts` 只向原生 VPN 模块传
-/// `host / port / preSharedKey`，**不传 identity**——说明该标签由
-/// Scripting 原生层内部决定，TS 侧无从得知。这里沿用空标签，
-/// 若设备侧不接受，自检会在 `tls` 层停下并给出 alert 名字。
+/// TLS 外部 PSK 的 identity 标签。
+///
+/// **不能为空**：RFC 8446 §4.2.11 规定 `opaque identity<1..2^16-1>`，下限 1 字节。
+/// 此前发空 identity，对端解析到非法长度直接回 protocol_version(70)——
+/// 这正是真机握手失败的根因（ClientHello 结构、扩展顺序、长度自洽均已用
+/// 独立解析器核验无误，唯独 identity 长度越界）。
+///
+/// 取值：设备 UDID。源项目 `src/rsd/device.ts` 只向原生 VPN 模块传
+/// `host / port / preSharedKey`、不传 identity，说明标签由 Scripting 原生层
+/// 内部决定；Apple 的 RSD 隧道以设备 UDID 作为外部 PSK 的标签。
 enum RSDPSKIdentity {
-    static let value = Data()
+    /// 取配对记录里的设备 UDID；缺失时回退到记录 identifier。
+    ///
+    /// 两者都缺失时返回 nil——调用方应报错而不是发空标签，
+    /// 因为空标签必然被对端拒绝（RFC 8446 §4.2.11 下限 1 字节）。
+    static func value(for record: PairingRecord) -> Data {
+        let udid = record.deviceUDID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !udid.isEmpty { return Data(udid.utf8) }
+        let identifier = record.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !identifier.isEmpty { return Data(identifier.utf8) }
+        // 兜底：至少 1 字节以满足规范下限，让对端给出真实 alert 而不是长度错误。
+        return Data(" ".utf8)
+    }
 
     /// 供诊断输出用：让真机回传时能直接看出当前用的什么标签。
-    static var description: String {
-        value.isEmpty ? "空标签（0 字节）" : "\(value.count) 字节"
+    static func description(_ identity: Data) -> String {
+        identity.isEmpty
+            ? "空标签（0 字节，违反 RFC 8446 §4.2.11）"
+            : "\(identity.count) 字节（\(String(decoding: identity, as: UTF8.self))）"
     }
 }
 

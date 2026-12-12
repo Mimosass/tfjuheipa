@@ -101,11 +101,12 @@ extension RSDCoordinator {
         await pairing.client.close()
 
         // 5/6. TLS-PSK + 服务表
+        let pskIdentity = RSDPSKIdentity.value(for: record)
         let tunnel = RSDTunnelClient(
             host: pairing.host,
             tunnelPort: tunnelPort,
             preSharedKey: psk,
-            pskIdentity: RSDPSKIdentity.value
+            pskIdentity: pskIdentity
         )
         var services: [RSDService] = []
         do {
@@ -118,7 +119,7 @@ extension RSDCoordinator {
             // TLS 失败时把当前 identity 取值一并写进 detail：这是排查
             // unknown_psk_identity(115) 时的关键信息，用户回传自检结果即可定位。
             let detail = layer == "tls"
-                ? "\(message)（identity：\(RSDPSKIdentity.description)）"
+                ? "\(message)（identity：\(RSDPSKIdentity.description(pskIdentity))）"
                 : "未执行"
             steps.append(DiagnosticStep("tls", "TLS-PSK 隧道", state: layer == "tls" ? .failed : .skipped, detail: detail))
             steps.append(DiagnosticStep("services", "设备服务表", state: .failed, detail: message))
