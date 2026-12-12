@@ -49,8 +49,8 @@ enum RemoteXPCHandshake {
     static let rootChannel: UInt32 = 1
     static let replyChannel: UInt32 = 3
     static let settingsMaxConcurrentStreams: UInt32 = 100
-    static let settingsInitialWindowSize: UInt32 = 16 * 1024 * 1024
-    static var windowIncrement: UInt32 { settingsInitialWindowSize - 65_535 }
+    static let settingsInitialWindowSize: UInt32 = 1_048_576
+    static let windowIncrement: UInt32 = 983_041
 
     /// `MessagingProtocolVersion`（参考实现常量）。
     static let messagingProtocolVersion: UInt64 = 7
@@ -330,35 +330,52 @@ enum RemoteXPCHandshake {
         let stream = recording
         let reader = BufferedReader(stream)
 
-        // 1. 前导 + SETTINGS + WINDOW_UPDATE + Headers#1（**只发一次**）
+        // ## 帧序列（照 idevice 0.1.68 的 `do_handshake` + `send_device_handshake`）
         //
-        // 参考实现的帧序列：
-        //   HeadersFrame(ROOT_CHANNEL, END_HEADERS)
-        //   send_request({})            ← 只发 DATA 帧
-        //   HeadersFrame(REPLY_CHANNEL, END_HEADERS)
+        // 此前我按 pymobiledevice3 的顺序实现，顺序是**反的**：
+        //   我：HEADERS#1 → send_device_handshake → HEADERS#3 → term → INIT_HANDSHAKE
+        //   实际：HEADERS#1 → 空字典 → HEADERS#3+INIT_HANDSHAKE → term → 之后才 send_device_handshake
         //
-        // 此前多发了一个空的 HeadersFrame(ROOT_CHANNEL)，设备状态机错位、
-        // 一个字节都不回（真机实测：发出 204 字节，收到 0 字节）。
+        // idevice 的 do_handshake：
+        //   set_settings(MaxConcurrentStreams=100, InitialWindowSize=1048576)
+        //   window_update(983041, 0)
+        //   open_stream(1)                              // root channel
+        //   send_root(空字典, AlwaysSet, id=None)        // 先发空字典
+        //   open_stream(REPLY_CHANNEL)
+        //   send_reply(INIT_HANDSHAKE|AlwaysSet, None)   // 先开 reply
+        //   send_root(Custom(0x201), None)               // term 放最后
+        // 然后 RsdHandshake::new 才调 send_device_handshake()，
+        // 再用 recv_root() 从 ROOT_CHANNEL 收 Services。
         try await writeAll(stream, http2Magic)
         try await writeAll(stream, settingsFrame(entries: [
-            (0x0003, settingsMaxConcurrentStreams),  // MAX_CONCURRENT_STREAMS
-            (0x0004, settingsInitialWindowSize)      // INITIAL_WINDOW_SIZE
+            (0x0003, settingsMaxConcurrentStreams),  // MAX_CONCURRENT_STREAMS = 100
+            (0x0004, 1_048_576)                      // INITIAL_WINDOW_SIZE = 1 MiB
         ]))
-        try await writeAll(stream, windowUpdateFrame(streamID: 0, increment: windowIncrement))
+        try await writeAll(stream, windowUpdateFrame(streamID: 0, increment: 983_041))
         try await writeAll(stream, headersFrame(streamID: rootChannel))
 
-        // 2. send_device_handshake()：只有 Data#1
-        //
-        // 参考实现 remotexpc.py 的 send_device_handshake：
-        //   {"MessageType": "Handshake",
-        //    "MessagingProtocolVersion": 7,
-        //    "UUID": <host id>,
-        //    "Properties": {"RemoteXPCVersionFlags": 0x0100000000000006,
-        //                   "SensitivePropertiesVisible": true},
-        //    "Services": {}}
-        //
-        // 此前发的是空字典 {}——设备在没有身份的情况下回默认响应，拿不到服务表。
-        // 真机实测：收到 180 字节、含多个 XPC 外壳，但解析出的 peer_info 是空字典。
+        // 2. send_root(空字典, AlwaysSet, message_id = 0)
+        let emptyDict = try xpcWrapper(
+            flags: XpcFlags.alwaysSet | XpcFlags.dataPresent,
+            messageID: 0,
+            body: .dictionary([])
+        )
+        try await writeAll(stream, dataFrame(streamID: rootChannel, payload: emptyDict))
+
+        // 3. 开 reply 通道并立刻发 INIT_HANDSHAKE（无 body）
+        try await writeAll(stream, headersFrame(streamID: replyChannel))
+        let initHandshake = try xpcWrapper(
+            flags: XpcFlags.alwaysSet | XpcFlags.initHandshake,
+            messageID: 0,
+            body: nil
+        )
+        try await writeAll(stream, dataFrame(streamID: replyChannel, payload: initHandshake))
+
+        // 4. term 放最后（Custom(0x201)，无 body）
+        let term = try xpcWrapper(flags: termFlags, messageID: 0, body: nil)
+        try await writeAll(stream, dataFrame(streamID: rootChannel, payload: term))
+
+        // 4b. send_device_handshake()：do_handshake 全部完成后才发，message_id = 1（奇数）
         let handshakeBody: XpcValue
         if variant.withIdentity {
             var properties: [(key: String, value: XpcValue)] = []
@@ -376,47 +393,14 @@ enum RemoteXPCHandshake {
         } else {
             handshakeBody = .dictionary([])
         }
-        // message_id 必须是**奇数**。
-        //
-        // 参考实现 send_request 的注释：
-        //   RemoteXPC numbers each side's messages with its own parity, stepping by two:
-        //   the initiator's are odd, the listener's even. A listener asked to reply to an
-        //   even id aborts ("Attempted to send non-reply msg on the reply channel"),
-        //   taking the daemon down. **Only the empty handshake message is 0.**
-        //
-        // 真机实测：用 message_id=0 发带内容的握手，设备只回了一个空字典 ack
-        // （条目数=0）就不再回应——正是这个症状。
         var wrapperFlags = XpcFlags.alwaysSet | XpcFlags.dataPresent
         if variant.wantingReply { wrapperFlags |= XpcFlags.wantingReply }
-        let initWrapper = try xpcWrapper(
+        let deviceHandshake = try xpcWrapper(
             flags: wrapperFlags,
             messageID: variant.messageID,
             body: handshakeBody
         )
-        try await writeAll(stream, dataFrame(streamID: rootChannel, payload: initWrapper))
-
-        // 可选：追加一次空请求触发设备回复。
-        if variant.followUpEmptyRequest {
-            let followUp = try xpcWrapper(
-                flags: XpcFlags.alwaysSet | XpcFlags.dataPresent | XpcFlags.wantingReply,
-                messageID: variant.messageID + 2,
-                body: .dictionary([])
-            )
-            try await writeAll(stream, dataFrame(streamID: rootChannel, payload: followUp))
-        }
-
-        // 3. Headers#3 必须在 Data#1 的 term 之前——设备按顺序校验。
-        try await writeAll(stream, headersFrame(streamID: replyChannel))
-
-        // 4. Data#1(term) + Data#3(INIT_HANDSHAKE)
-        try await writeAll(stream, dataFrame(
-            streamID: rootChannel,
-            payload: try xpcWrapper(flags: termFlags)
-        ))
-        try await writeAll(stream, dataFrame(
-            streamID: replyChannel,
-            payload: try xpcWrapper(flags: XpcFlags.alwaysSet | XpcFlags.initHandshake)
-        ))
+        try await writeAll(stream, dataFrame(streamID: rootChannel, payload: deviceHandshake))
 
         // 5. 等对端 SETTINGS，其间可能先到 WINDOW_UPDATE。
         while true {
@@ -446,38 +430,60 @@ enum RemoteXPCHandshake {
     /// 真机实测：第一条 DATA 帧的 XPC 字典声明 `count=4` 但 entry 内容还没到——
     /// peer_info 跨多条 DATA 帧。必须在 **END_STREAM** 之后才解析，
     /// 否则拿到的是半截字典（实测解析出空字典，报「没有 Services 键」）。
+    /// 读 peer_info —— 照 idevice 的 `recv_root()` + `recv_any()` 语义。
+    ///
+    /// idevice 的规则：
+    /// ```rust
+    /// pub async fn recv_root(&mut self) -> Result<plist::Value, IdeviceError> {
+    ///     self.recv_from_channel(ROOT_CHANNEL).await
+    /// }
+    /// // recv_any 里：
+    /// if let Some(msg) = self.take_buffered(channel)?
+    ///     && let Some(inner) = msg.message
+    ///     && !inner.as_dictionary().is_some_and(|d| d.is_empty())
+    /// {
+    ///     return Ok(inner.to_plist());
+    /// }
+    /// ```
+    ///
+    /// 三条：
+    /// 1. peer_info 在 **ROOT_CHANNEL**（stream 1），不在 reply 通道
+    /// 2. **空字典必须跳过**，继续等下一条
+    /// 3. 消息不完整时累积到 `partial[channel]`，按 channel 分别攒
+    ///
+    /// 真机实测：我收到过「空字典 ack（条目数=0）」，那正是应该跳过的，
+    /// 真正的 peer_info 在后面——旧实现把它当成结果返回了。
     private static func readPeerInfo(reader: BufferedReader, stream: ByteStream) async throws -> [String: Any] {
-        // 参考实现 `receive_response` 的三条规则：
-        //   1. 任何 DATA 帧都收——不按 stream_id 过滤
-        //   2. 外壳解析遇到 TruncatedDataError 时把数据攒进 _previous_frame_data 继续收
-        //   3. 空字典（payload.data 为空）跳过，继续等下一条
-        //
-        // 真机实测：stream 1 上的 XPC 字典声明 4 个条目但内容全空
-        // （00f00000 04000000 00000000），真正的 peer_info 在 msgid=2 / msgid=4 的帧里。
-        // 旧实现只累积 stream 1 且不跨帧拼接，拿到的是空字典。
-        var pending = Data()
+        // 按 channel 分别累积（idevice 的 partial: HashMap<channel, Vec<u8>>）。
+        var partial: [UInt32: Data] = [:]
 
         for _ in 0 ..< 512 {
             let frame = try await readFrame(reader: reader)
             switch frame.type {
             case 0x00:  // DATA
-                pending.append(frame.payload)
-                // 外壳不完整就继续攒（对应参考实现的 TruncatedDataError 分支）。
-                guard pending.count >= XPC.messageHeaderLength else { continue }
-                let declared = Int((try? Bytes.readU64LE(pending, 8)) ?? 0)
-                guard XPC.messageHeaderLength + declared <= pending.count else { continue }
+                var buffer = partial[frame.streamID] ?? Data()
+                buffer.append(frame.payload)
+                partial[frame.streamID] = buffer
 
-                // 完整外壳：解析。
-                guard let info = try? decodePeerInfo(pending) else {
-                    // 这条不是字典或魔数不符：丢掉重新攒。
-                    pending = Data()
+                // 尝试从该 channel 解出一条完整消息（消费掉它占用的字节）。
+                guard buffer.count >= XPC.messageHeaderLength else { continue }
+                let declared = Int((try? Bytes.readU64LE(buffer, 8)) ?? 0)
+                guard XPC.messageHeaderLength + declared <= buffer.count else { continue }
+
+                guard let info = try? decodePeerInfo(buffer) else {
+                    // 不是字典或魔数不符：清空该 channel 重新攒。
+                    partial[frame.streamID] = Data()
                     continue
                 }
-                // 空字典不带信息，跳过继续等（参考实现 `if not payload.data: continue`）。
-                if info.isEmpty {
-                    pending = Data()
-                    continue
-                }
+                // 消费掉这条消息。
+                let consumed = XPC.messageHeaderLength + declared
+                partial[frame.streamID] = buffer.count > consumed
+                    ? Data(buffer.suffix(buffer.count - consumed))
+                    : Data()
+
+                // 空字典不带信息，跳过继续等（idevice 的 is_empty 判断）。
+                if info.isEmpty { continue }
+
                 if let nested = info["peer_info"] as? [String: Any], !nested.isEmpty {
                     return nested
                 }
