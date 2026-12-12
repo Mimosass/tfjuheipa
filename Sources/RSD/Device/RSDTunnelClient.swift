@@ -251,27 +251,46 @@ final class RSDTunnelClient: RSDTunnel, @unchecked Sendable {
                 await firstStream.close()
             }
         }
+        // **整段必须有硬期限**：8 个变体 × (TCP 建连 + 握手) 最坏可达上百秒，
+        // 真机实测自检跑了两分钟还没结束。timeout 参数此前根本没被使用。
+        //
+        // 预算分配：总期限 timeout，单个变体最多 timeout/4，
+        // 且 TCP 建连与握手各自再受同一期限约束（超时立即返回，不等 body）。
+        let perVariant = max(1, timeout / 4)
         do {
-            let result = try await RemoteXPCHandshake.performTryingVariants(
-                makeStream: { [weak self] in
-                    guard let self else { throw RSDTunnelError.closed }
-                    // 每条连接复用已建立的 TLS + CDTunnel，在其上新建 TCP。
-                    let stack = try TunnelTCPStack(
-                        stream: firstStream,
-                        configuration: .init(
-                            localAddress: localAddress,
-                            remoteAddress: serverAddress,
-                            remotePort: serverRSDPort
+            let result = try await ReliableTimeout.run(
+                seconds: timeout,
+                onTimeout: { await firstStream.close() }
+            ) {
+                try await RemoteXPCHandshake.performTryingVariants(
+                    makeStream: { [weak self] in
+                        guard let self else { throw RSDTunnelError.closed }
+                        // 每条连接复用已建立的 TLS + CDTunnel，在其上新建 TCP。
+                        let stack = try TunnelTCPStack(
+                            stream: firstStream,
+                            configuration: .init(
+                                localAddress: localAddress,
+                                remoteAddress: serverAddress,
+                                remotePort: serverRSDPort,
+                                timeout: perVariant
+                            )
                         )
-                    )
-                    try await stack.connect()
-                    return TunnelTCPStream(stack: stack)
-                },
-                timeout: 3,
-                onAttempt: { attempt in
-                    attempts.append(attempt)
-                }
-            )
+                        // TCP 三次握手也必须有期限——connect() 内部轮询，
+                        // 但外层再包一层保证绝不挂死。
+                        try await ReliableTimeout.run(
+                            seconds: perVariant,
+                            onTimeout: { await firstStream.close() }
+                        ) {
+                            try await stack.connect()
+                        }
+                        return TunnelTCPStream(stack: stack)
+                    },
+                    timeout: perVariant,
+                    onAttempt: { attempt in
+                        attempts.append(attempt)
+                    }
+                )
+            }
             return try Self.parseServices(from: result.peerInfo)
         } catch {
             let tried = attempts.map { "\($0.name)→\($0.outcome)" }.joined(separator: "；")

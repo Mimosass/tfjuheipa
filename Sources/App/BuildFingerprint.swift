@@ -7,7 +7,7 @@ import Foundation
 enum BuildFingerprint {
     /// 构建时写入的版本标记；每次改动握手逻辑都应更新。
     /// 用编译期常量而非读取 Info.plist，避免签名后被改写。
-    static let revision = "2026-12-12-variants-8"
+    static let revision = "2026-12-12-deadline-1"
 
     /// 指纹 + 关键修复标记，出现在自检卡片第一行。
     static var summary: String {

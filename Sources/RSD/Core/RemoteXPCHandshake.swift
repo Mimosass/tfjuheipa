@@ -263,7 +263,14 @@ enum RemoteXPCHandshake {
             do {
                 let stream = try await makeStream()
                 defer { Task { await stream.close() } }
-                let info = try await perform(on: stream, timeout: timeout, variant: variant)
+                // perform 的 timeout 参数只在签名里，函数体从未使用——
+                // readPeerInfo 的 512 次帧循环可以无限挂住。必须在这里套期限。
+                let info = try await ReliableTimeout.run(
+                    seconds: timeout,
+                    onTimeout: { await stream.close() }
+                ) {
+                    try await perform(on: stream, timeout: timeout, variant: variant)
+                }
                 if info["Services"] != nil || !info.isEmpty {
                     let attempt = Attempt(
                         name: variant.name,

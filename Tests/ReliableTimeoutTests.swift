@@ -113,3 +113,90 @@ final class ReliableTimeoutTests: XCTestCase {
         }
     }
 }
+
+// MARK: - 自检期限回归
+
+/// 自检的整段期限必须真的生效。
+///
+/// 真机实测：加了 8 个握手变体后，自检跑了两分钟还没结束。
+/// 三处期限缺失：
+///   1. `listServices` 的 `timeout` 参数根本没被使用
+///   2. 每个变体的 `TunnelTCPStack.connect()` 无期限
+///   3. `perform` 的 `timeout` 只写在签名里，函数体从未使用
+///      —— `readPeerInfo` 的 512 次帧循环可以无限挂住
+final class DiagnosticDeadlineTests: XCTestCase {
+
+    private func source(_ relativePath: String) throws -> String {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(relativePath)
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// `listServices` 必须把 `timeout` 用上。
+    func testListServicesUsesTimeoutParameter() throws {
+        let code = try source("Sources/RSD/Device/RSDTunnelClient.swift")
+        guard let range = code.range(of: "func listServices(") else {
+            return XCTFail("未找到 listServices")
+        }
+        let body = String(code[range.upperBound...].prefix(3200))
+        XCTAssertTrue(
+            body.contains("ReliableTimeout.run"),
+            "listServices 必须用 ReliableTimeout 包住变体循环，否则 8 个变体可跑上百秒"
+        )
+        XCTAssertTrue(
+            body.contains("seconds: timeout"),
+            "必须用传入的 timeout 作为总期限"
+        )
+    }
+
+    /// 每个变体的 TCP 建连必须有期限。
+    func testVariantConnectHasDeadline() throws {
+        let code = try source("Sources/RSD/Device/RSDTunnelClient.swift")
+        guard let range = code.range(of: "makeStream: {") else {
+            return XCTFail("未找到 makeStream 闭包")
+        }
+        let body = String(code[range.upperBound...].prefix(1200))
+        XCTAssertTrue(
+            body.contains("try await stack.connect()") && body.contains("ReliableTimeout.run"),
+            "makeStream 里的 stack.connect() 必须有期限——connect 内部轮询会挂住"
+        )
+    }
+
+    /// `perform` 的调用点必须套期限（因为它内部的 timeout 参数是死参数）。
+    func testPerformIsWrappedWithDeadline() throws {
+        let code = try source("Sources/RSD/Core/RemoteXPCHandshake.swift")
+        guard let range = code.range(of: "static func performTryingVariants") else {
+            return XCTFail("未找到 performTryingVariants")
+        }
+        let body = String(code[range.upperBound...].prefix(2200))
+        XCTAssertTrue(
+            body.contains("ReliableTimeout.run"),
+            """
+            perform 的 timeout 参数只在签名里、函数体从未使用；
+            readPeerInfo 的 512 次帧循环可以无限挂住，必须在调用点套期限。
+            """
+        )
+    }
+
+    /// 变体总时长不得超过调用方给的期限。
+    func testTotalTimeIsBounded() async {
+        // 模拟 8 个变体全部挂起：整体仍必须在期限附近返回。
+        let started = Date()
+        do {
+            _ = try await ReliableTimeout.run(seconds: 1) {
+                var attempts = 0
+                for _ in 0 ..< 8 {
+                    attempts += 1
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                }
+                return attempts
+            }
+            XCTFail("应当超时")
+        } catch {
+            let elapsed = Date().timeIntervalSince(started)
+            XCTAssertLessThan(elapsed, 3, "8 个变体全挂起时也必须在期限附近返回，实际 \(elapsed) 秒")
+        }
+    }
+}
